@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Long audio prototype · Braindance</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; background: #05070a; color: #e8ecf1; font: 14px/1.5 ui-monospace, Menlo, monospace; }
+  main { max-width: 37rem; margin: 8vh auto; padding: 24px; background: #0d1014; border: 1px solid #303740; }
+  h1 { font-size: 16px; margin: 0 0 20px; }
+  audio { width: 100%; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  button { min-height: 34px; padding: 4px 10px; background: #151920; color: inherit; border: 1px solid #3b444e; font: inherit; }
+  button:hover:enabled { background: #1e232b; cursor: pointer; }
+  button:focus-visible { outline: 1px solid #5ad1c4; outline-offset: 2px; }
+  button:disabled { color: #828c99; }
+  [role="alert"] { color: #f0b04a; }
+  [role="alert"]:empty { display: none; }
+</style>
+<main>
+  <h1>Long audio prototype</h1>
+  <audio controls preload="metadata" aria-label="Four-hour synthetic audio"></audio>
+  <div class="actions">
+    <button id="load">Load audio</button>
+    <button id="seek" disabled>Seek near end</button>
+    <button id="export" disabled>Export 2 s WAV</button>
+  </div>
+  <p role="alert"></p>
+</main>
+<script type="module">
+  const audio = document.querySelector('audio');
+  const load = document.querySelector('#load');
+  const seek = document.querySelector('#seek');
+  const exportWav = document.querySelector('#export');
+  const alert = document.querySelector('[role="alert"]');
+  const update = () => {
+    const ready = Number.isFinite(audio.duration) && !audio.error;
+    seek.disabled = !ready;
+    exportWav.disabled = !ready || audio.seeking || audio.currentTime >= audio.duration;
+  };
+  load.addEventListener('click', () => {
+    load.disabled = true;
+    alert.textContent = '';
+    audio.src = '/fixture.wav';
+  });
+  seek.addEventListener('click', () => { audio.currentTime = audio.duration - 8; });
+  exportWav.addEventListener('click', () => { location.href = `/excerpt.wav?start=${audio.currentTime}`; });
+  for (const event of ['durationchange', 'seeking', 'seeked', 'timeupdate', 'ended']) audio.addEventListener(event, update);
+  audio.addEventListener('error', () => {
+    alert.textContent = audio.error.message || 'The audio could not be loaded.';
+    load.disabled = false;
+    update();
+  });
+</script>
+</html>

@@ -108,6 +108,7 @@ Read the assertion count, never the exit code.
 | `keyframe-check.mjs` | tracks, undo | `--url`, a take of ≥24s |
 | `export-check.mjs` | resolution, export, the file, the size door | `--url`, ffmpeg and ffprobe |
 | `audio-check.mjs` | audio import, EQ, mapping, undo, reload and exact exported samples | port 8196 free, ffmpeg and a GPU browser |
+| `long-audio-check.mjs` | four-hour PCM range playback, a sample-exact WAV excerpt and process memory | Playwright Chromium and `ps` |
 | `editor-check.mjs` | the editor's controls exist, and pressing them changes something | `--url`, a take of ≥32s |
 | `library-check.mjs` | the library, the recorder, the routes | a free port span |
 | `boot-check.mjs` | after boot, every control shows the value the registry holds for the selected clip; the document door adopts a whole document or none; the undo stack is the session's and the file is the document's | port 8391 free |
@@ -168,6 +169,7 @@ node tools/fake-grabber.mjs        # a grabber that needs no sensor, for driving
 node tools/make-sample.mjs         # a synthetic capture, so a clone with no Kinect has one to loop
 node tools/make-fixture.js         # loops one short capture into an arbitrarily long one
 node tools/sweep-all.mjs           # every mutation of --tools a,b; with none, the five browser tools, which need a server and hours
+node tools/long-audio-prototype.mjs # loopback page for the four-hour PCM fixture and short WAV export
 tools/mutation-verdict.mjs         # the two readings of a run: a mutation run for sweep-all, a plain run for suite
 node tools/suite.mjs               # the proof tools in three stages, one verdict line per tool
 tools/native-mutation.mjs          # a native source mutation that reached the build, and its restore
