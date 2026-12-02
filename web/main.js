@@ -221,6 +221,7 @@ const clips = [];
 let selectedClip = null;
 let documentGeneration = 0;
 let pendingClipAdds = 0;
+let clipAddBatchesPending = 0;
 
 // The clip the strip has selected, and null once the operator has clicked away from every one of
 // them. Session state and deliberately not in the document. Declared here rather than beside the
@@ -535,6 +536,7 @@ function resize() {
   // Every clip's, because a screen-space term is expressed against 1080p in each of them.
   forEachLook(() => { uniforms.bufferHeight.value = buf.y; });
   // Everything above reallocates the drawing buffer and nothing above redraws into it.
+  if (cameraMove?.track) cameraMove.redraw = true;
   const buffer = renderer.getDrawingBufferSize(new THREE.Vector2());
   if (buffer.x !== wasBuffer.x || buffer.y !== wasBuffer.y) requestRepaint();
 }
@@ -542,7 +544,6 @@ addEventListener('resize', () => {
   // A window that got shorter can put the strip over its ceiling.
   applyLaneHeight();
   resize();
-  if (cameraMove?.track && !cameraMove.running && !timeline.working) previewCameraMove();
   // The ruler takes its tick step from the bed's width, so a width change has to rebuild it.
   if (timeline) buildRuler();
 });
@@ -5334,8 +5335,8 @@ class TimelineTransport {
   }
 
   /** Which output frames a seek renders and which source frames they need. */
-  planSeek(programSec, frames) {
-    const target = this.frameAt(programSec);
+  planSeek(programSec, frames, { untrimmed } = {}) {
+    const target = untrimmed ? this.frameOf(programSec) : this.frameAt(programSec);
     const t = target / this.outputFps;
     const plan = this.preroll(t);
     const asked = frames ?? plan.frames;
@@ -5374,7 +5375,7 @@ class TimelineTransport {
     // Planned, fetched, then planned again until the plan is resident: a clip's speed, in-point
     // or start can move under the await. Standing down would lose the target: the repaint
     // behind it draws wherever the playhead already was.
-    let planned = this.planSeek(programSec, options.frames);
+    let planned = this.planSeek(programSec, options.frames, options);
     this.askFor(planned.spans);
     let replans = 0;
     while (!this.resident(planned.spans)) {
@@ -5385,7 +5386,7 @@ class TimelineTransport {
         );
       }
       await this.fetch(planned.spans);
-      planned = this.planSeek(programSec, options.frames);
+      planned = this.planSeek(programSec, options.frames, options);
       this.askFor(planned.spans);
       replans++;
     }
@@ -5595,6 +5596,7 @@ class TimelineTransport {
     }
     if (rendered > 0) this.paint();
     if (audition) {
+      if (rendered > 0) audition.redraw = false;
       if (this.frame >= audition.lastFrame) setCameraMoveRunning(audition, false);
       else this.prefetch(audition.lastFrame);
       return;
@@ -7442,9 +7444,12 @@ function hitAfterOrbitSettles(readHit) {
   return readHit();
 }
 
-/** The only thing that continues a drag at a parked playhead, once per animation frame. */
+/** Continues parked drags and redraws a held camera draft on the animation loop. */
 function pumpParkedDraft() {
-  if (cameraMove) return;
+  if (cameraMove) {
+    redrawCameraMove(cameraMove);
+    return;
+  }
   if (!timeline || timeline.playing || exporting) {
     draftWanted = null;
     orbitRedrawWanted = false;
@@ -9271,16 +9276,23 @@ async function addClipFromTake(take, start) {
  * three clips on one second is three clips nobody can see past the top one.
  */
 async function addClipsFromTakes(takes, from) {
-  let at = from;
-  const added = [];
-  for (const take of takes) {
-    const clip = await addClipFromTake(take, at);
-    // Whatever refused it has already said so, and the ones after it would be refused the same.
-    if (clip === null) break;
-    added.push(clip);
-    at = clip.end;
+  clipAddBatchesPending++;
+  paintCameraMoveTrigger();
+  try {
+    let at = from;
+    const added = [];
+    for (const take of takes) {
+      const clip = await addClipFromTake(take, at);
+      // Whatever refused it has already said so, and the ones after it would be refused the same.
+      if (clip === null) break;
+      added.push(clip);
+      at = clip.end;
+    }
+    return added;
+  } finally {
+    clipAddBatchesPending--;
+    paintCameraMoveTrigger();
   }
-  return added;
 }
 
 /** Moves a clip's head to `wantStart` while the footage under the rest of it holds still. */
@@ -10620,7 +10632,7 @@ const MOVE_DEFAULT_SECONDS = moveUi.duration.defaultValue;
 function cameraMoveAvailable() {
   return EDITING && !PREVIEW_RENDERER && takeOpened && timeline && !cameraMove && !exporting
     && projectWritesPending === 0 && projectOpenings === 0
-    && deliverableSelectionsPending === 0
+    && deliverableSelectionsPending === 0 && clipAddBatchesPending === 0
     && timeline.frame < timeline.lastFrame
     && timeline.frame === timeline.frameAt(timeline.programSec)
     && clips.some((clip) => clip.take !== null && clipShowingAt(clip, timeline.programSec) === 'live');
@@ -10638,6 +10650,7 @@ function cameraMoveStatus(message) {
 function setCameraMoveRunning(move, running) {
   move.running = running;
   moveUi.preview.textContent = running ? 'Stop preview' : 'Replay preview';
+  moveUi.preview.toggleAttribute('data-playing', running);
 }
 
 function failCameraMove(move, error) {
@@ -10647,16 +10660,31 @@ function failCameraMove(move, error) {
   cameraMoveStatus(`Preview failed: ${error.message}`);
 }
 
+function redrawCameraMove(move) {
+  if (!move.redraw || move.running || move.closing || timeline.working) return;
+  move.redraw = false;
+  const revision = move.revision;
+  timeline.exclusive(() => {
+    if (move.closing || move.running || revision !== move.revision) return;
+    // A draft can advance past the export range even while program playback is bounded by it.
+    return timeline.seekNow(timeline.programSec, { untrimmed: true });
+  }).catch((error) => {
+    if (!move.closing && revision === move.revision) failCameraMove(move, error);
+  });
+}
+
 function spliceCameraMove(draft, original, firstFrame, lastFrame, fps) {
   const start = draft.keys[0];
   const end = draft.keys.at(-1);
   const before = original.findLastIndex((key) => key.t < start.t) + 1;
+  // The first key at a cut is the incoming pose. The generated start takes the outgoing slot.
+  const replaceFrom = Math.max(before, original.findLastIndex((key) => key.t <= start.t));
   const after = original.findLastIndex((key) => key.t <= end.t) + 1;
 
   // Sample before adding either guard so their poses depend only on the generated move.
   const guardFrames = new Set();
   if (lastFrame - firstFrame > 1) {
-    if (before > 0) guardFrames.add(firstFrame + 1);
+    if (replaceFrom > 0) guardFrames.add(firstFrame + 1);
     if (after < original.length) guardFrames.add(lastFrame - 1);
   }
   const guards = [...guardFrames].flatMap((frame) => {
@@ -10666,14 +10694,16 @@ function spliceCameraMove(draft, original, firstFrame, lastFrame, fps) {
   });
   for (const { t, value } of guards) draft.setKey(t, value, 0);
 
-  // Use the original counterpart of each outside handle, including the outward side of a cut.
+  // Pair each outside handle with its original counterpart, including the outgoing side of a cut.
   const incoming = original[before];
   const outgoing = original[after - 1];
-  if (incoming && (before > 0 || incoming.t === start.t)) start.easeIn = copyHandle(incoming.easeIn);
+  if (replaceFrom === before && incoming && (before > 0 || incoming.t === start.t)) {
+    start.easeIn = copyHandle(incoming.easeIn);
+  }
   if (outgoing && (after < original.length || outgoing.t === end.t)) end.easeOut = copyHandle(outgoing.easeOut);
-  draft.keys = [...original.slice(0, before), ...draft.keys, ...original.slice(after)];
+  draft.keys = [...original.slice(0, replaceFrom), ...draft.keys, ...original.slice(after)];
   refuseFolds('track camera', draft.keys);
-  return after - before;
+  return after - replaceFrom;
 }
 
 function previewCameraMove() {
@@ -10765,7 +10795,7 @@ function openCameraMove() {
   cameraMove = {
     kind: 'push', pose, target, start, startFrame: timeline.frame, view: viewCamera,
     chrome: chromeOn, resume: timeline.playing, revision: 0, track: null,
-    running: false, closing: false,
+    running: false, closing: false, redraw: false,
   };
   pauseTransport();
   draftWanted = null;

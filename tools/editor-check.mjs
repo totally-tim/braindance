@@ -2606,6 +2606,14 @@ const DRIVER_RULES = [
     match: (row) => inGroup(row, '#cameraGroup') || row.id === 'camSensor',
   },
   {
+    key: 'camera-move',
+    what: 'a camera move audition control',
+    by: 'keyframe-check --camera-moves auditions all three moves, edits duration, stops and '
+      + 'replays the preview, dismisses it, and applies the keys',
+    match: (row) => ['camMoveClose', 'camMovePush', 'camMoveReveal', 'camMoveArc',
+      'camMoveDuration', 'camMovePreview', 'camMoveCancel', 'camMoveApply'].includes(row.id),
+  },
+  {
     key: 'mark',
     what: 'a mark tick on the ruler',
     by: 'section 13 presses a tick under a non-unity rate and reads where the playhead landed',

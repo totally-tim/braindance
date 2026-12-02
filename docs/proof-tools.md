@@ -518,21 +518,24 @@ node tools/keyframe-check.mjs --url http://localhost:8080 --take sample --camera
 ```
 
 The journey replays and cancels a draft, then applies Slow push, Sideways reveal and Arc.
-It checks key replacement at both move boundaries, outside keys, the export range, editing
-a generated key in the Camera lane and one-step undo. It compares each move with a still
-camera and with the other moves at the same source frame.
+It checks the replacement count, outside keys, the export range, editing a generated key
+in the Camera lane and one-step undo. It compares each move with a still camera and with
+the other moves at the same source frame.
 
-The review cases hold a deliverable response and its range seek separately. They sample
-each move at 24 fps with inherited camera keys, compare rendered poses before Apply, after
-Apply and after reopen, and pass the serialized track through the project loader with
-custom easing on both joins. They also cover coincident cut keys, a folding join, and
-one-frame, two-frame and quarter-second ranges.
+The review cases hold a deliverable response and its range seek separately, then hold the
+Add clips batch through its final seek. With a second openable take, they also hold its
+footage response after the picker closes. The cases sample each move at 24 fps through Apply
+and reopen, compare the rendered frames leading into an opening cut, and check custom
+easing, a folding join, and one-frame, two-frame and quarter-second ranges. Resizing
+redraws a stopped draft at the same frame and pose beyond the export range, including
+when the viewport changes and the fitted buffer keeps its size.
 
-Splicing keeps outside keys and pairs their handles with the matching handles from the old
-segments. When an outside key can pull a boundary tangent, the first or last internal output
-frame gets an ordinary camera key sampled from the move alone. The joins still use the usual
-camera interpolation. That can change interpolation between outside keys adjacent to a join,
-and a later frame-rate increase can expose times between a boundary and its guard key.
+At an opening cut, the incoming key stays and the generated start replaces the outgoing
+key. At a closing cut, both keys are replaced and the generated end inherits the outgoing
+handle. Outside keys keep their poses and handles. A neighboring key can pull a boundary
+tangent, so the first or last internal output frame gets an ordinary camera key sampled
+from the move alone. Interpolation near a join can change even when neighboring keys keep
+their poses. A higher output frame rate can expose times between a boundary and its guard key.
 
 Add `--mutate camera-move-apply-skips-keys` to drop the Apply write in the browser context.
 Slow push then fails the key replacement, undo depth and same-frame picture rows.

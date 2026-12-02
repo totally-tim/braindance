@@ -983,19 +983,31 @@
   #camMoveDialog::backdrop { background: transparent; }
   body:has(#camMoveDialog[open]) #panel { visibility: hidden; }
   #camMoveDialog .dialog-segments button { flex: 1 0 auto; padding-inline: 8px; white-space: nowrap; }
+  #camMoveDialog .dialog-segments button[aria-pressed="true"] {
+    border-color: var(--accent); background: var(--accent-low); color: var(--ink);
+  }
   #camMoveDuration { max-width: 72px; }
   #camMoveDialog .dialog-input-row { align-items: center; }
   #camMoveDialog .dialog-actions { justify-content: flex-end; }
-  #camMovePreview { margin-right: auto; }
+  #camMovePreview { margin-right: auto; color: var(--ink); border-color: var(--line-2); }
+  #camMovePreview[data-playing]::before {
+    content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; background: var(--accent);
+  }
   #camMoveCancel { color: var(--ink); }
   .cam-move-times { display: grid; font-size: 12px; color: var(--faint); }
   #camMoveRange { color: var(--ink); font-variant-numeric: tabular-nums; }
   #camMoveOverwrite { color: var(--warn); }
   #tCamMoveRange {
-    position: absolute; bottom: 0; height: 5px; border-inline: 1px solid var(--accent);
-    background: var(--accent); pointer-events: none;
+    position: absolute; inset-block: 0; border-inline: 2px solid currentColor; color: var(--accent);
+    background: color-mix(in srgb, currentColor 18%, transparent); pointer-events: none;
   }
+  body:has(#camMoveOverwrite:not([hidden])) #tCamMoveRange { color: var(--warn); }
   @media (max-width: 600px) {
+    #camMoveDialog { padding: 12px; }
+    #camMoveDialog .dialog-field, #camMoveDialog .dialog-head { margin-bottom: 8px; }
+    #camMoveDialog .dialog-actions { margin-top: 8px; }
+    #camMoveDialog button { min-width: 44px; min-height: 44px; }
+    #camMoveDialog .dialog-actions button { padding-inline: 8px; }
     .tbar.transport { gap: 7px; padding-inline: 8px; overflow-x: auto; scrollbar-width: thin; }
     .tbar.transport .tclocks { display: grid; gap: 0; }
     .tbar.transport .tclock { display: flex; gap: 4px; align-items: baseline; }
@@ -1004,6 +1016,9 @@
     .tbar.transport .tclock.derived output { font-size: 11px; }
     .tbar.transport .tcamera { gap: 3px; }
     .tbar.transport .tchips { order: 1; min-width: 70px; justify-content: flex-start; }
+  }
+  @media (max-width: 600px) and (min-height: 560px) {
+    body:has(#camMoveDialog[open]) #timeline { min-height: min(420px, calc(100dvh - 192px)); }
   }
   #ppName {
     width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 0;
@@ -1854,7 +1869,7 @@
       <label for="camMoveDuration">Duration (seconds)</label>
       <div class="dialog-input-row">
         <input id="camMoveDuration" type="number" min="0" max="10" step="any" value="3" aria-describedby="camMoveRange">
-        <span class="cam-move-times">Write keys from
+        <span class="cam-move-times">Write keys
           <output id="camMoveRange" for="camMoveDuration" aria-label="Program time range"></output>
         </span>
       </div>
