@@ -672,6 +672,24 @@ and exits 2.
 - **`undo-leaves-spectrum-empty`** — the paused spectrum is never rebuilt after an undo restores
   the earlier song.
 
+## `long-audio-check`
+
+```
+node tools/long-audio-prototype.mjs
+node tools/long-audio-check.mjs --out /path/outside/the/checkout
+```
+
+Open the loopback URL printed by the prototype. Press **Load audio**, **Seek near end** and the
+player's play control. **Export 2 s WAV** downloads up to two seconds from the playhead. The server
+creates its own sparse four-hour stereo PCM WAV in the system temporary directory and removes it
+on shutdown. The prototype covers range delivery, native audio playback and audio-only export.
+The editor owns upload, audio conditioning, project mapping and video export.
+
+The check starts a fresh Chromium instance, measures the unloaded page, loads and seeks the fixture,
+detects each channel's end tone and hashes the downloaded PCM. It records the bytes read by the
+server, samples its RSS and the sum of Chromium renderer RSS through `ps`, and reads the page's
+JS heap and backing storage via CDP. `--out` saves the raw readings, screenshot and excerpt.
+
 ## `editor-check`
 
 The editor's controls exist, pressing them changes something, and the set of controls it has is
