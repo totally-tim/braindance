@@ -510,6 +510,33 @@ every later section reads as a timeout.
   quaternion and every key is hit, so identity rotations hide it.
 - **`chrome-in-frame`** — the furniture goes back inside the frame.
 
+Pass `--camera-moves` to run only the Camera move journey. Use a fresh synthetic take of at
+least eight seconds and put screenshots outside the checkout:
+
+```
+node tools/keyframe-check.mjs --url http://localhost:8080 --take sample --camera-moves --shots /tmp/camera-move-shots
+```
+
+The journey replays and cancels a draft, then applies Slow push, Sideways reveal and Arc.
+It checks key replacement at both move boundaries, outside keys, the export range, editing
+a generated key in the Camera lane and one-step undo. It compares each move with a still
+camera and with the other moves at the same source frame.
+
+The review cases hold a deliverable response and its range seek separately. They sample
+each move at 24 fps with inherited camera keys, compare rendered poses before Apply, after
+Apply and after reopen, and pass the serialized track through the project loader with
+custom easing on both joins. They also cover coincident cut keys, a folding join, and
+one-frame, two-frame and quarter-second ranges.
+
+Splicing keeps outside keys and pairs their handles with the matching handles from the old
+segments. When an outside key can pull a boundary tangent, the first or last internal output
+frame gets an ordinary camera key sampled from the move alone. The joins still use the usual
+camera interpolation. That can change interpolation between outside keys adjacent to a join,
+and a later frame-rate increase can expose times between a boundary and its guard key.
+
+Add `--mutate camera-move-apply-skips-keys` to drop the Apply write in the browser context.
+Slow push then fails the key replacement, undo depth and same-frame picture rows.
+
 ## `export-check`
 
 The look is resolution-relative, an exported frame is the frame the editor showed, no wall clock
