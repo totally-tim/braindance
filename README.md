@@ -176,6 +176,14 @@ key. **delete key** removes the key under the playhead, and **set viewport to ca
 your eye where the program camera stands. The keyframe arrows beside the transport step
 between keys.
 
+To try a move from the current view, park the playhead and choose **Camera move…** on the
+**Camera** tab. Pick **Slow push**, **Sideways reveal** or **Arc** to watch it on the take.
+Set the duration and choose **Replay preview** to watch it again. **Apply** writes camera
+keys over the displayed range. Drag them to adjust the shot, or undo the whole move in one
+step. **Cancel** returns you to the starting view.
+
+![The same synthetic gallery shot with a slow push, a sideways reveal and an arc, playing side by side.](media/camera-moves.webp)
+
 Two clocks read under the transport. **program** is a position in the output, **source** a
 position in the capture. At 1.00× they advance together. Pulling **speed** makes them
 diverge, so the footage slows while the camera keeps its own pace. See

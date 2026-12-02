@@ -72,6 +72,7 @@ import { moshSpine } from './mosh-shader.js';
 import { moshFramesBack, moshRefreshes } from './mosh-pass.js';
 import { assembleShaders } from './shader-assembly.js';
 import { createPreviews } from './previews.js';
+import { cameraMoveKeys } from './camera-moves.js';
 
 let audioClip = null;
 let audioPanel = null;
@@ -220,6 +221,7 @@ const clips = [];
 let selectedClip = null;
 let documentGeneration = 0;
 let pendingClipAdds = 0;
+let clipAddBatchesPending = 0;
 
 // The clip the strip has selected, and null once the operator has clicked away from every one of
 // them. Session state and deliberately not in the document. Declared here rather than beside the
@@ -468,6 +470,7 @@ let resizedTimelineHeight = 0;
 
 // The transport, or null until a take is open.
 let timeline = null;
+let cameraMove = null;
 
 /** Who owns the transport's play state, so a resume queued before a newer pause is dropped. */
 let transportGen = 0;
@@ -533,6 +536,7 @@ function resize() {
   // Every clip's, because a screen-space term is expressed against 1080p in each of them.
   forEachLook(() => { uniforms.bufferHeight.value = buf.y; });
   // Everything above reallocates the drawing buffer and nothing above redraws into it.
+  if (cameraMove?.track) cameraMove.redraw = true;
   const buffer = renderer.getDrawingBufferSize(new THREE.Vector2());
   if (buffer.x !== wasBuffer.x || buffer.y !== wasBuffer.y) requestRepaint();
 }
@@ -1870,9 +1874,11 @@ function editsBlocked() {
  * silently does nothing is one the operator makes again, harder.
  */
 function refuseEdit(what) {
-  const why = editsBlocked();
+  const why = editsBlocked() ?? (cameraMove ? 'a camera move is open' : null);
   if (why === null) return false;
-  say(`${what} is declined while ${why}: the file it is writing is this document`);
+  say(exporting
+    ? `${what} is declined while ${why}: the file it is writing is this document`
+    : `${what} is declined while ${why}`);
   return true;
 }
 
@@ -1882,6 +1888,7 @@ let editsDuringExport = 0;
 /** Why a rebuild may not happen right now, by name, or null. */
 function effectRebuildBlocked() {
   if (exporting) return 'an export is running';
+  if (cameraMove) return 'a camera move is open';
   if (presetGesture) return 'a preset gesture is open';
   if (evaluating) return 'a track is being evaluated';
   return null;
@@ -1989,6 +1996,7 @@ function applyPreset(preset) {
 // The export settings. Separate from the project, so one edit can spawn several.
 let activeDeliverable = null;
 let adoptingDeliverable = false;
+let deliverableSelectionsPending = 0;
 
 function ensureActiveDeliverable() {
   if (activeDeliverable) return;
@@ -2514,9 +2522,11 @@ let borrowed = null;
 const trackEpoch = (name, clip) => (specOf(name).scope === 'clip' && clip ? clip.start : 0);
 
 function evaluateTracks(t) {
+  const draft = cameraMove?.track;
   const write = (track, epoch) => {
     if (track.keys.length === 0) return;
     if (borrowed && borrowed.has(track.name)) return;
+    if (draft && track.name === 'camera') return;
     params.set(track.name, track.valueAt(t - epoch));
   };
   withoutRepaint(() => {
@@ -2531,6 +2541,8 @@ function evaluateTracks(t) {
     }
     for (const track of projectLook.tracks.values()) write(track, 0);
   });
+  // Draw the draft without replacing or publishing the registry's authored camera.
+  if (draft) specOf('camera').apply(draft.valueAt(t));
 }
 
 /**
@@ -3383,8 +3395,15 @@ function documentRefusal(res, body) {
  * a rename that overtook an auto-save would move the file out from under it.
  */
 let projectWrites = Promise.resolve();
+let projectWritesPending = 0;
+let projectOpenings = 0;
 function queueProjectWrite(run) {
-  const done = projectWrites.then(run);
+  projectWritesPending++;
+  paintCameraMoveTrigger();
+  const done = projectWrites.then(run).finally(() => {
+    projectWritesPending--;
+    paintCameraMoveTrigger();
+  });
   projectWrites = done.catch(() => {});
   return done;
 }
@@ -4635,7 +4654,7 @@ function advanceFly() {
 
 // Auto-orbit gets the program delta, so the same orbit renders the same at any speed.
 function advanceNavigation(t) {
-  if (PREVIEW_RENDERER) return;
+  if (PREVIEW_RENDERER || cameraMove) return;
   advanceFly();
   controls.update(Math.max(0, t - lastNavTime));
   lastNavTime = t;
@@ -5316,8 +5335,8 @@ class TimelineTransport {
   }
 
   /** Which output frames a seek renders and which source frames they need. */
-  planSeek(programSec, frames) {
-    const target = this.frameAt(programSec);
+  planSeek(programSec, frames, { untrimmed } = {}) {
+    const target = untrimmed ? this.frameOf(programSec) : this.frameAt(programSec);
     const t = target / this.outputFps;
     const plan = this.preroll(t);
     const asked = frames ?? plan.frames;
@@ -5356,7 +5375,7 @@ class TimelineTransport {
     // Planned, fetched, then planned again until the plan is resident: a clip's speed, in-point
     // or start can move under the await. Standing down would lose the target: the repaint
     // behind it draws wherever the playhead already was.
-    let planned = this.planSeek(programSec, options.frames);
+    let planned = this.planSeek(programSec, options.frames, options);
     this.askFor(planned.spans);
     let replans = 0;
     while (!this.resident(planned.spans)) {
@@ -5367,7 +5386,7 @@ class TimelineTransport {
         );
       }
       await this.fetch(planned.spans);
-      planned = this.planSeek(programSec, options.frames);
+      planned = this.planSeek(programSec, options.frames, options);
       this.askFor(planned.spans);
       replans++;
     }
@@ -5491,9 +5510,9 @@ class TimelineTransport {
    * with more than one clip the difference between the two policies is which clips are in the
    * frame, which is a different image rather than a later one.
    */
-  step() {
+  step(lastFrame = this.inOutFrames.to) {
     const next = this.frame + 1;
-    if (next > this.inOutFrames.to) return false;
+    if (next > lastFrame) return false;
     const t = next / this.outputFps;
     const navigating = this.playing && !exporting && !PREVIEW_RENDERER;
     if (navigating) {
@@ -5549,6 +5568,10 @@ class TimelineTransport {
     try {
       this.tickNow(nowMs);
     } catch (err) {
+      if (cameraMove?.running) {
+        failCameraMove(cameraMove, err);
+        return;
+      }
       this.playing = false;
       audioSession.stop();
       this.paint();
@@ -5557,21 +5580,28 @@ class TimelineTransport {
   }
 
   tickNow(nowMs) {
-    if (!this.playing) { audioSession.stop(); return; }
+    const audition = cameraMove?.running ? cameraMove : null;
+    if (!this.playing && !audition) { audioSession.stop(); return; }
     if (this.working) {
       audioSession.stop();
-      this.prefetch();
+      this.prefetch(audition?.lastFrame);
       return;
     }
     // Every frame that has come due is rendered, up to a cap. Only the last reaches the screen.
     let rendered = 0;
     while (nowMs >= this.nextDueMs && rendered < CATCHUP_FRAMES) {
-      if (!this.step()) break;
+      if (!this.step(audition?.lastFrame)) break;
       this.nextDueMs += 1000 / this.outputFps;
       rendered++;
     }
     if (rendered > 0) this.paint();
-    else if (this.frame >= this.inOutFrames.to) {
+    if (audition) {
+      if (rendered > 0) audition.redraw = false;
+      if (this.frame >= audition.lastFrame) setCameraMoveRunning(audition, false);
+      else this.prefetch(audition.lastFrame);
+      return;
+    }
+    if (rendered === 0 && this.frame >= this.inOutFrames.to) {
       if (this.looping) this.seek(this.clipInSec).catch(showTimelineError);
       else this.pause();
     }
@@ -5587,7 +5617,7 @@ class TimelineTransport {
    * clip that has to warm before its in-point has its frames resident when the warm starts -
    * otherwise the warm stalls on bytes at exactly the cut it exists to smooth.
    */
-  prefetch() {
+  prefetch(lastFrame) {
     let wanted;
     if (this.previewed) {
       previews?.prefetch(this.frame + 1);
@@ -5597,7 +5627,7 @@ class TimelineTransport {
       const target = missing ?? (ahead === end ? (this.looping ? start : end) : null);
       if (target === null) return null;
       wanted = this.planSeek(target / this.outputFps).spans;
-    } else wanted = this.planPrefetch().spans;
+    } else wanted = this.planPrefetch(lastFrame).spans;
     this.askFor(wanted);
     const waits = [];
     for (const span of wanted) {
@@ -5620,8 +5650,8 @@ class TimelineTransport {
   }
 
   /** The furthest common playback horizon whose per-take frame union fits each shared cache. */
-  planPrefetch() {
-    const ahead = Math.min(this.lastFrame, this.frame + PREFETCH_FRAMES);
+  planPrefetch(lastFrame = this.lastFrame) {
+    const ahead = Math.min(lastFrame, this.frame + PREFETCH_FRAMES);
     const planned = (target) => this.spansOver(this.frame, target).map((span) => {
       // Where the walk stands, for a clip already drawing; where it enters, for one that is not.
       const from = span.clip.showing === 'off'
@@ -5887,7 +5917,7 @@ function setupPreviews() {
       playing: timeline.playing || timeline.pendingPlay,
       busy: timeline.working || repaintBusy || draftBusy || presetGesture,
       moving: orbiting || orbitSettling || flying() || lookDrag !== null || scrubbing,
-      blocked: exporting || gizmoMode !== null || cropDrag !== null || nodeDrag !== null
+      blocked: exporting || cameraMove !== null || gizmoMode !== null || cropDrag !== null || nodeDrag !== null
         || (viewCamera === freeCamera && controls.autoRotate) || missingEffects().length > 0,
     } : null),
   });
@@ -5999,6 +6029,7 @@ function parseSize(text) {
 async function exportClip(options = {}) {
   if (!timeline) throw new Error('there is no clip open to export');
   if (exporting) throw new Error('an export is already running');
+  if (cameraMove) throw new Error('close the camera move before exporting');
   // A clip whose look this build cannot render whole is refused before anything is encoded.
   const suppress = new Set(options.suppressEffects ?? []);
   const missing = missingEffects();
@@ -6508,6 +6539,7 @@ let exportProgress = null;
  * only in the dialog would leave an editor refusing every edit with nothing on screen saying why.
  */
 function paintExportProgress() {
+  paintCameraMoveTrigger();
   const running = exportProgress !== null;
   const { n, total } = exportProgress ?? { n: 0, total: 0 };
   // A render of no frames is refused before it starts, so the guard is against a division rather
@@ -6603,6 +6635,7 @@ function paintTimeline(t) {
   paintDeliverable();
   paintLanes();
   paintLens();
+  paintCameraMoveTrigger();
   drawChrome();
 }
 
@@ -6679,7 +6712,7 @@ let repaintAskedAt = 0;
 let repaintAskedAtFaults = 0;
 
 async function pumpRepaint() {
-  if (repaintBusy || !repaintWanted || !timeline) return;
+  if (repaintBusy || !repaintWanted || !timeline || cameraMove) return;
   repaintBusy = true;
   repaintWanted = false;
   const askedAt = repaintAskedAt;
@@ -6697,7 +6730,7 @@ async function pumpRepaint() {
 /** Rebuilds the image and the readouts at wherever the playhead is parked. */
 function requestRepaint() {
   previews?.changed();
-  if (!timeline || timeline.playing || scrubbing || orbiting || exporting) return;
+  if (!timeline || timeline.playing || scrubbing || orbiting || exporting || cameraMove) return;
   repaintWanted = true;
   repaintAskedAt = counters.renders;
   repaintAskedAtFaults = timeline.faults;
@@ -7411,8 +7444,12 @@ function hitAfterOrbitSettles(readHit) {
   return readHit();
 }
 
-/** The only thing that continues a drag at a parked playhead, once per animation frame. */
+/** Continues parked drags and redraws a held camera draft on the animation loop. */
 function pumpParkedDraft() {
+  if (cameraMove) {
+    redrawCameraMove(cameraMove);
+    return;
+  }
   if (!timeline || timeline.playing || exporting) {
     draftWanted = null;
     orbitRedrawWanted = false;
@@ -9239,16 +9276,23 @@ async function addClipFromTake(take, start) {
  * three clips on one second is three clips nobody can see past the top one.
  */
 async function addClipsFromTakes(takes, from) {
-  let at = from;
-  const added = [];
-  for (const take of takes) {
-    const clip = await addClipFromTake(take, at);
-    // Whatever refused it has already said so, and the ones after it would be refused the same.
-    if (clip === null) break;
-    added.push(clip);
-    at = clip.end;
+  clipAddBatchesPending++;
+  paintCameraMoveTrigger();
+  try {
+    let at = from;
+    const added = [];
+    for (const take of takes) {
+      const clip = await addClipFromTake(take, at);
+      // Whatever refused it has already said so, and the ones after it would be refused the same.
+      if (clip === null) break;
+      added.push(clip);
+      at = clip.end;
+    }
+    return added;
+  } finally {
+    clipAddBatchesPending--;
+    paintCameraMoveTrigger();
   }
-  return added;
 }
 
 /** Moves a clip's head to `wantStart` while the footage under the rest of it holds still. */
@@ -10565,6 +10609,267 @@ ui.camClear.addEventListener('click', () => {
   history.commit();
 });
 
+const moveUi = shellElements({
+  open: 'camMove',
+  dialog: 'camMoveDialog',
+  close: 'camMoveClose',
+  push: 'camMovePush',
+  reveal: 'camMoveReveal',
+  arc: 'camMoveArc',
+  duration: 'camMoveDuration',
+  range: 'camMoveRange',
+  span: 'tCamMoveRange',
+  overwrite: 'camMoveOverwrite',
+  status: 'camMoveStatus',
+  preview: 'camMovePreview',
+  cancel: 'camMoveCancel',
+  apply: 'camMoveApply',
+});
+const moveChoices = [moveUi.push, moveUi.reveal, moveUi.arc];
+const MOVE_MAX_SECONDS = Number(moveUi.duration.max);
+const MOVE_DEFAULT_SECONDS = moveUi.duration.defaultValue;
+
+function cameraMoveAvailable() {
+  return EDITING && !PREVIEW_RENDERER && takeOpened && timeline && !cameraMove && !exporting
+    && projectWritesPending === 0 && projectOpenings === 0
+    && deliverableSelectionsPending === 0 && clipAddBatchesPending === 0
+    && timeline.frame < timeline.lastFrame
+    && timeline.frame === timeline.frameAt(timeline.programSec)
+    && clips.some((clip) => clip.take !== null && clipShowingAt(clip, timeline.programSec) === 'live');
+}
+
+function paintCameraMoveTrigger() {
+  moveUi.open.disabled = !cameraMoveAvailable();
+}
+
+function cameraMoveStatus(message) {
+  moveUi.status.textContent = message;
+  moveUi.status.hidden = message === '';
+}
+
+function setCameraMoveRunning(move, running) {
+  move.running = running;
+  moveUi.preview.textContent = running ? 'Stop preview' : 'Replay preview';
+  moveUi.preview.toggleAttribute('data-playing', running);
+}
+
+function failCameraMove(move, error) {
+  setCameraMoveRunning(move, false);
+  moveUi.span.hidden = true;
+  moveUi.apply.disabled = true;
+  cameraMoveStatus(`Preview failed: ${error.message}`);
+}
+
+function redrawCameraMove(move) {
+  if (!move.redraw || move.running || move.closing || timeline.working) return;
+  move.redraw = false;
+  const revision = move.revision;
+  timeline.exclusive(() => {
+    if (move.closing || move.running || revision !== move.revision) return;
+    // A draft can advance past the export range even while program playback is bounded by it.
+    return timeline.seekNow(timeline.programSec, { untrimmed: true });
+  }).catch((error) => {
+    if (!move.closing && revision === move.revision) failCameraMove(move, error);
+  });
+}
+
+function spliceCameraMove(draft, original, firstFrame, lastFrame, fps) {
+  const start = draft.keys[0];
+  const end = draft.keys.at(-1);
+  const before = original.findLastIndex((key) => key.t < start.t) + 1;
+  // The first key at a cut is the incoming pose. The generated start takes the outgoing slot.
+  const replaceFrom = Math.max(before, original.findLastIndex((key) => key.t <= start.t));
+  const after = original.findLastIndex((key) => key.t <= end.t) + 1;
+
+  // Sample before adding either guard so their poses depend only on the generated move.
+  const guardFrames = new Set();
+  if (lastFrame - firstFrame > 1) {
+    if (replaceFrom > 0) guardFrames.add(firstFrame + 1);
+    if (after < original.length) guardFrames.add(lastFrame - 1);
+  }
+  const guards = [...guardFrames].flatMap((frame) => {
+    const t = frame / fps;
+    if (draft.keys.some((key) => Math.abs(key.t - t) < 1e-9)) return [];
+    return [{ t, value: params.normalise('camera', draft.valueAt(t)) }];
+  });
+  for (const { t, value } of guards) draft.setKey(t, value, 0);
+
+  // Pair each outside handle with its original counterpart, including the outgoing side of a cut.
+  const incoming = original[before];
+  const outgoing = original[after - 1];
+  if (replaceFrom === before && incoming && (before > 0 || incoming.t === start.t)) {
+    start.easeIn = copyHandle(incoming.easeIn);
+  }
+  if (outgoing && (after < original.length || outgoing.t === end.t)) end.easeOut = copyHandle(outgoing.easeOut);
+  draft.keys = [...original.slice(0, replaceFrom), ...draft.keys, ...original.slice(after)];
+  refuseFolds('track camera', draft.keys);
+  return after - replaceFrom;
+}
+
+function previewCameraMove() {
+  const move = cameraMove;
+  if (!move || move.closing) return;
+  const revision = ++move.revision;
+  setCameraMoveRunning(move, false);
+  moveUi.span.hidden = true;
+  moveUi.apply.disabled = true;
+  for (const button of moveChoices) {
+    button.setAttribute('aria-pressed', String(button.dataset.move === move.kind));
+  }
+
+  const seconds = moveUi.duration.valueAsNumber;
+  const valid = Number.isFinite(seconds) && seconds > 0;
+  moveUi.preview.disabled = !valid;
+  moveUi.overwrite.textContent = '';
+  moveUi.overwrite.hidden = true;
+  if (!valid) {
+    moveUi.range.textContent = '';
+    cameraMoveStatus('Enter a duration above zero.');
+    return;
+  }
+
+  const fps = timeline.outputFps;
+  const frames = Math.max(1, Math.round(Math.min(MOVE_MAX_SECONDS, seconds) * fps));
+  const lastFrame = Math.min(timeline.lastFrame, move.startFrame + frames);
+  const end = lastFrame / fps;
+  moveUi.range.textContent = `${timecode(move.start)} – ${timecode(end)}`;
+
+  const draft = new Track('camera');
+  let replaced;
+  try {
+    const generated = cameraMoveKeys(move.kind, move.pose, move.target, move.start, end);
+    if (generated.length === 0) {
+      moveUi.preview.disabled = true;
+      cameraMoveStatus('Choose a longer duration or a different starting view.');
+      return;
+    }
+    for (const { t, value } of generated) {
+      draft.setKey(t, params.normalise('camera', value), 0);
+    }
+    replaced = spliceCameraMove(draft, cameraKeys(), move.startFrame, lastFrame, fps);
+  } catch (error) {
+    failCameraMove(move, error);
+    return;
+  }
+
+  if (replaced > 0) {
+    moveUi.overwrite.textContent = `Apply replaces ${replaced} camera ${replaced === 1 ? 'key' : 'keys'}.`;
+    moveUi.overwrite.hidden = false;
+  }
+  const lo = Math.max(0, Math.min(100, view.pct(move.start)));
+  const hi = Math.max(0, Math.min(100, view.pct(end)));
+  moveUi.span.style.left = `${lo}%`;
+  moveUi.span.style.width = `${hi - lo}%`;
+  moveUi.span.hidden = hi <= lo;
+  cameraMoveStatus('Loading preview…');
+  timeline.exclusive(async () => {
+    if (move.closing || revision !== move.revision) return;
+    move.track = draft;
+    await timeline.seekNow(move.start);
+    if (move.closing || revision !== move.revision) return;
+    move.lastFrame = lastFrame;
+    setCameraMoveRunning(move, true);
+    timeline.nextDueMs = performance.now() + 1000 / fps;
+    cameraMoveStatus('');
+    moveUi.apply.disabled = false;
+  }).catch((error) => {
+    if (!move.closing && revision === move.revision) failCameraMove(move, error);
+  });
+}
+
+function openCameraMove() {
+  if (!cameraMoveAvailable() || document.querySelector('dialog[open]')) return;
+  if (timeline.pendingPlay || scrubbing || orbiting || lookDrag || nodeDrag || cropDrag
+      || laneDrag || clipDrag || gizmo?.dragging) {
+    say('wait for the current action before opening a camera move');
+    return;
+  }
+  const start = timeline.programSec;
+  const pose = viewCamera === freeCamera ? cameraPose(freeCamera) : valueAtProgram('camera', start);
+  const distance = Math.max(PIVOT_MIN_M, freeCamera.position.distanceTo(controls.target));
+  const target = viewCamera === freeCamera ? controls.target.toArray() : new THREE.Vector3(0, 0, -distance)
+    .applyQuaternion(new THREE.Quaternion().fromArray(pose.quaternion))
+    .add(new THREE.Vector3().fromArray(pose.position)).toArray();
+  // Open before disabling the trigger so the dialog can return focus to it.
+  openDialog(moveUi.dialog);
+  cameraMove = {
+    kind: 'push', pose, target, start, startFrame: timeline.frame, view: viewCamera,
+    chrome: chromeOn, resume: timeline.playing, revision: 0, track: null,
+    running: false, closing: false, redraw: false,
+  };
+  pauseTransport();
+  draftWanted = null;
+  repaintWanted = false;
+  setViewCamera(programCamera);
+  chromeOn = false;
+  placeChrome();
+  for (const button of [...moveChoices, moveUi.cancel, moveUi.close]) button.disabled = false;
+  moveUi.duration.disabled = false;
+  moveUi.duration.value = MOVE_DEFAULT_SECONDS;
+  previewCameraMove();
+}
+
+async function closeCameraMove(apply = false) {
+  const move = cameraMove;
+  if (!move || move.closing || (apply && moveUi.apply.disabled)) return;
+  move.closing = true;
+  setCameraMoveRunning(move, false);
+  moveUi.span.hidden = true;
+  const draft = move.track;
+  move.track = null;
+  for (const button of [...moveChoices, moveUi.preview, moveUi.apply, moveUi.cancel, moveUi.close]) {
+    button.disabled = true;
+  }
+  moveUi.duration.disabled = true;
+  cameraMoveStatus('Restoring view…');
+  try {
+    if (apply) {
+      trackFor('camera').keys = draft.keys;
+      if (selection?.owner === 'camera' && !draft.keys.includes(selection.key)) selection = null;
+      lanesChanged();
+      history.commit();
+    } else {
+      setViewCamera(move.view);
+    }
+    paintCameraView();
+    chromeOn = move.chrome;
+    placeChrome();
+    specOf('camera').apply(params.get('camera'));
+    await timeline.seek(move.start);
+  } finally {
+    cameraMove = null;
+    paintCameraMoveTrigger();
+    moveUi.dialog.close();
+    if (!apply && move.resume) timeline.play().catch(showTimelineError);
+  }
+}
+
+moveUi.open.addEventListener('click', openCameraMove);
+for (const button of moveChoices) {
+  button.addEventListener('click', () => {
+    if (!cameraMove || cameraMove.closing) return;
+    cameraMove.kind = button.dataset.move;
+    previewCameraMove();
+  });
+}
+moveUi.duration.addEventListener('input', previewCameraMove);
+moveUi.duration.addEventListener('change', () => {
+  if (moveUi.duration.valueAsNumber > MOVE_MAX_SECONDS) moveUi.duration.value = String(MOVE_MAX_SECONDS);
+});
+moveUi.preview.addEventListener('click', () => {
+  if (cameraMove?.running) setCameraMoveRunning(cameraMove, false);
+  else previewCameraMove();
+});
+moveUi.apply.addEventListener('click', () => closeCameraMove(true).catch(showTimelineError));
+for (const button of [moveUi.close, moveUi.cancel]) {
+  button.addEventListener('click', () => closeCameraMove().catch(showTimelineError));
+}
+moveUi.dialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  closeCameraMove().catch(showTimelineError);
+});
+moveUi.dialog.addEventListener('close', () => closeCameraMove().catch(showTimelineError));
+
 // The band of lenses the row offers, in millimetres. It bounds what the row shows and nothing
 // else: a stored `fov` comes from a key or from `sensorView`, and clamping that would refuse
 // the sensor's own intrinsics.
@@ -11088,14 +11393,20 @@ ui.deliverable?.addEventListener('change', async () => {
     showAdoptedDeliverable('');
     return;
   }
+  deliverableSelectionsPending++;
+  paintCameraMoveTrigger();
   try {
     const doc = await (await fetch(`/deliverables/${encodeURIComponent(name)}`)).json();
     if (doc.error) throw new Error(doc.error);
     applyDeliverable(doc.body);
     showAdoptedDeliverable(name);
+    await timeline?.idle();
   } catch (err) {
     ui.deliverable.value = ui.deliverable.dataset.adopted ?? '';
     showTimelineError(err);
+  } finally {
+    deliverableSelectionsPending--;
+    paintCameraMoveTrigger();
   }
 });
 
@@ -11222,6 +11533,7 @@ document.addEventListener('pointerdown', (event) => {
 });
 
 function openDialog(dialog) {
+  if (cameraMove && dialog !== moveUi.dialog) return;
   // A dialog opened part-way through a render shows where the render is, rather than the
   // bar it was left with when it was closed.
   if (dialog === ui.exportDialog) paintExportProgress();
@@ -11521,6 +11833,12 @@ shell.obsDone.addEventListener('click', () => shell.obsDialog.close());
 addEventListener('keydown', (event) => {
   // Asked first, Escape included: a key another control consumed is not this handler's.
   if (event.defaultPrevented) return;
+  if (cameraMove) {
+    if ((event.metaKey || event.ctrlKey) && ['o', 'e'].includes(event.key.toLowerCase())) {
+      event.preventDefault();
+    }
+    return;
+  }
   if (event.key === 'Escape') {
     if (!shell.effectRackPanel.hidden) {
       event.preventDefault();
@@ -11587,8 +11905,23 @@ async function sourcesFor(plan) {
 }
 
 /** Loads a project file and opens the footage its clips name. This is the untrusted door. */
+async function whileOpeningProject(open) {
+  projectOpenings++;
+  paintCameraMoveTrigger();
+  try {
+    return await open();
+  } finally {
+    projectOpenings--;
+    paintCameraMoveTrigger();
+  }
+}
+
 async function loadProjectNamed(name, offered = null) {
   if (refuseEdit(`opening ${name}`)) return null;
+  return whileOpeningProject(() => loadProject(name, offered));
+}
+
+async function loadProject(name, offered) {
   const doc = offered === null
     ? await (await fetch(`/projects/${encodeURIComponent(name)}`)).json()
     : { body: offered };
@@ -11779,12 +12112,16 @@ if (ui.recGo) {
 }
 
 // Everything below the shooting controls, revealed rather than removed.
-function toggleCameraView() {
-  if (exporting) return;
-  const program = viewCamera === freeCamera;
-  setViewCamera(program ? programCamera : freeCamera);
+function paintCameraView() {
+  const program = viewCamera === programCamera;
   ui.camView.setAttribute('aria-pressed', String(program));
   ui.tCamView?.setAttribute('aria-pressed', String(program));
+}
+
+function toggleCameraView() {
+  if (exporting || cameraMove) return;
+  setViewCamera(viewCamera === freeCamera ? programCamera : freeCamera);
+  paintCameraView();
   requestRepaint();
 }
 ui.camView.addEventListener('click', toggleCameraView);
@@ -11980,6 +12317,7 @@ async function finishEditor() {
   // With the playhead parked `tick` returns at once, so this is what continues a drag.
   if (!PREVIEW_RENDERER) renderer.setAnimationLoop(() => { previews?.tick(); timeline.tick(); pumpParkedDraft(); });
   takeOpened = true;
+  paintCameraMoveTrigger();
   if (!PREVIEW_RENDERER && !previews) setupPreviews();
 }
 
@@ -12109,7 +12447,10 @@ let previewRendererBooted = false;
  */
 const editorDoor = () => {
   if (REQUESTED_PROJECT) return { what: `project ${REQUESTED_PROJECT}`, open: () => loadProjectNamed(REQUESTED_PROJECT) };
-  if (REQUESTED_NEW) return { what: `a project on ${REQUESTED_NEW}`, open: () => mintProjectFrom(REQUESTED_NEW.split(',')) };
+  if (REQUESTED_NEW) return {
+    what: `a project on ${REQUESTED_NEW}`,
+    open: () => whileOpeningProject(() => mintProjectFrom(REQUESTED_NEW.split(','))),
+  };
   return { what: `take ${REQUESTED_TAKE}`, open: () => openTake(REQUESTED_TAKE) };
 };
 

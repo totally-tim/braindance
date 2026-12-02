@@ -55,6 +55,7 @@ const ON_ONE_SERVER = [
   { name: 'registry-check' },
   { name: 'timeline-check', args: ['--take', 'fixture-1g'] },
   { name: 'keyframe-check', args: ['--take', 'fixture-1g'] },
+  { name: 'camera-moves', script: 'keyframe-check', args: ['--camera-moves'] },
   { name: 'export-check' },
   { name: 'editor-check', args: ['--take', 'fixture-1g'] },
   { name: 'preview-check', args: ['--take', 'fixture-1g'] },
@@ -120,7 +121,7 @@ const children = new Set();
 
 /** Runs one tool to its end, its output kept whole in the log directory. */
 function runTool(entry) {
-  const script = entry.argv ? null : join('tools', `${entry.name}.mjs`);
+  const script = entry.argv ? null : join('tools', `${entry.script ?? entry.name}.mjs`);
   const args = entry.argv ? entry.argv() : [script, ...(entry.args ?? [])];
   const started = Date.now();
   return new Promise((resolve) => {

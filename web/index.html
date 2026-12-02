@@ -564,7 +564,7 @@
     font-size: 11px;
     cursor: pointer;
   }
-  .dialog-segments button:hover:not(:disabled),
+  .dialog-segments button:where(:hover:not(:disabled)),
   .dialog-secondary:hover:not(:disabled) { border-color: var(--line-3); color: var(--ink); }
   .dialog-segments button[aria-pressed="true"] { border-color: var(--accent); color: #04231f; background: var(--accent); }
   .dialog-segments button:disabled { opacity: 0.35; cursor: default; }
@@ -972,6 +972,54 @@
   dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
   dialog h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; }
   dialog p { margin: 0 0 12px; color: var(--dim); font-size: 12px; line-height: 1.5; }
+  #camMoveDialog {
+    inset: auto 12px 12px auto;
+    margin: 0;
+    padding: 18px;
+    width: min(370px, calc(100vw - 24px));
+    max-height: calc(100vh - 24px);
+    overflow: auto;
+  }
+  #camMoveDialog::backdrop { background: transparent; }
+  body:has(#camMoveDialog[open]) #panel { visibility: hidden; }
+  #camMoveDialog .dialog-segments button { flex: 1 0 auto; padding-inline: 8px; white-space: nowrap; }
+  #camMoveDialog .dialog-segments button[aria-pressed="true"] {
+    border-color: var(--accent); background: var(--accent-low); color: var(--ink);
+  }
+  #camMoveDuration { max-width: 72px; }
+  #camMoveDialog .dialog-input-row { align-items: center; }
+  #camMoveDialog .dialog-actions { justify-content: flex-end; }
+  #camMovePreview { margin-right: auto; color: var(--ink); border-color: var(--line-2); }
+  #camMovePreview[data-playing]::before {
+    content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; background: var(--accent);
+  }
+  #camMoveCancel { color: var(--ink); }
+  .cam-move-times { display: grid; font-size: 12px; color: var(--faint); }
+  #camMoveRange { color: var(--ink); font-variant-numeric: tabular-nums; }
+  #camMoveOverwrite { color: var(--warn); }
+  #tCamMoveRange {
+    position: absolute; inset-block: 0; border-inline: 2px solid currentColor; color: var(--accent);
+    background: color-mix(in srgb, currentColor 18%, transparent); pointer-events: none;
+  }
+  body:has(#camMoveOverwrite:not([hidden])) #tCamMoveRange { color: var(--warn); }
+  @media (max-width: 600px) {
+    #camMoveDialog { padding: 12px; }
+    #camMoveDialog .dialog-field, #camMoveDialog .dialog-head { margin-bottom: 8px; }
+    #camMoveDialog .dialog-actions { margin-top: 8px; }
+    #camMoveDialog button { min-width: 44px; min-height: 44px; }
+    #camMoveDialog .dialog-actions button { padding-inline: 8px; }
+    .tbar.transport { gap: 7px; padding-inline: 8px; overflow-x: auto; scrollbar-width: thin; }
+    .tbar.transport .tclocks { display: grid; gap: 0; }
+    .tbar.transport .tclock { display: flex; gap: 4px; align-items: baseline; }
+    .tbar.transport .tclock small { font-size: 9px; letter-spacing: 0; }
+    .tbar.transport .tclock output { font-size: 14px; }
+    .tbar.transport .tclock.derived output { font-size: 11px; }
+    .tbar.transport .tcamera { gap: 3px; }
+    .tbar.transport .tchips { order: 1; min-width: 70px; justify-content: flex-start; }
+  }
+  @media (max-width: 600px) and (min-height: 560px) {
+    body:has(#camMoveDialog[open]) #timeline { min-height: min(420px, calc(100dvh - 192px)); }
+  }
   #ppName {
     width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 0;
     background: var(--paper-2); color: var(--ink); font: inherit; margin-bottom: 12px;
@@ -1526,6 +1574,9 @@
 
     <div class="group" id="cameraGroup" data-panel-tab="camera" hidden>
       <div class="btnrow">
+        <button id="camMove" type="button" aria-haspopup="dialog" disabled>Camera move…</button>
+      </div>
+      <div class="btnrow">
         <button id="camKey" type="button">add key</button>
         <button id="camClear" type="button">delete key</button>
       </div>
@@ -1720,6 +1771,7 @@
       <div class="tcol beds" id="tBeds">
         <div class="trow ruler tbed" id="tBed">
           <div class="truler" id="tRuler"></div>
+          <div id="tCamMoveRange" aria-hidden="true" hidden></div>
           <div class="tmarks" id="tMarks"></div>
           <div id="tPreviewCoverage" role="img" aria-label="No rendered previews"></div>
         </div>
@@ -1798,6 +1850,36 @@
            against, so it is named for the job it does. -->
       <span class="dialog-spacer"></span>
       <button class="dialog-action" id="projectDone" type="button">done</button>
+    </div>
+  </dialog>
+
+  <dialog id="camMoveDialog" aria-labelledby="camMoveTitle">
+    <div class="dialog-head">
+      <h2 id="camMoveTitle">Camera move</h2>
+      <button class="dialog-close" id="camMoveClose" type="button" aria-label="Close">&times;</button>
+    </div>
+    <div class="dialog-field">
+      <div class="dialog-segments" role="group" aria-label="Move">
+        <button id="camMovePush" type="button" data-move="push" aria-pressed="true" autofocus>Slow push</button>
+        <button id="camMoveReveal" type="button" data-move="reveal" aria-pressed="false">Sideways reveal</button>
+        <button id="camMoveArc" type="button" data-move="arc" aria-pressed="false">Arc</button>
+      </div>
+    </div>
+    <div class="dialog-field">
+      <label for="camMoveDuration">Duration (seconds)</label>
+      <div class="dialog-input-row">
+        <input id="camMoveDuration" type="number" min="0" max="10" step="any" value="3" aria-describedby="camMoveRange">
+        <span class="cam-move-times">Write keys
+          <output id="camMoveRange" for="camMoveDuration" aria-label="Program time range"></output>
+        </span>
+      </div>
+    </div>
+    <p id="camMoveOverwrite" role="status" hidden></p>
+    <p id="camMoveStatus" role="status" hidden></p>
+    <div class="dialog-actions">
+      <button class="dialog-secondary" id="camMovePreview" type="button">Replay preview</button>
+      <button class="dialog-secondary" id="camMoveCancel" type="button">Cancel</button>
+      <button class="dialog-action" id="camMoveApply" type="button" aria-describedby="camMoveOverwrite">Apply</button>
     </div>
   </dialog>
 

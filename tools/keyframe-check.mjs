@@ -25,6 +25,7 @@ const TAKE = flag('--take', 'sample');
 const HEADED = argv.includes('--headed');
 const MUTATE = flag('--mutate');
 const SHOTS = flag('--shots');
+const CAMERA_MOVES = argv.includes('--camera-moves');
 
 // 16:9, because `restoreProject` refuses a document framed at a shape `EXPORT_SIZES` has
 // no resolution for, and this file undoes.
@@ -46,6 +47,10 @@ const halfStep = (spec) => spec.step / 2 + 1e-9;
 // A mutation whose text is not found exactly once is refused: a replacement matching nothing would
 // run the unmutated page and be recorded as a miss.
 const MUTATIONS = {
+  'camera-move-apply-skips-keys': { cameraMoves: true, file: 'web/main.js', edits: [[
+    "      trackFor('camera').keys = draft.keys;\n",
+    '',
+  ]], fails: 'Slow push leaves the camera track, undo depth and same-frame picture unchanged' },
   // The two below plant the speed gesture's anchor as it shipped, when an edit was one clip
   // starting at zero and clip time and project time were the same number. Section 6h is the only
   // thing in the suite that can see either, because every other arm here parks a clip at zero.
@@ -217,7 +222,7 @@ const MUTATIONS = {
         );
       }
       await this.fetch(planned.spans);
-      planned = this.planSeek(programSec, options.frames);
+      planned = this.planSeek(programSec, options.frames, options);
       this.askFor(planned.spans);
       replans++;
     }
@@ -279,11 +284,7 @@ function drawChrome() {`,
 // The interception route comes off the spec's own file rather than a hardcoded `web/main.js`: an
 // anchor moving into another module would leave the route matching nothing and the run
 // recorded as a miss.
-function mutatedSource() {
-  const spec = MUTATIONS[MUTATE];
-  if (!spec) {
-    throw new Error(`unknown mutation ${MUTATE} - have ${Object.keys(MUTATIONS).join(', ')}`);
-  }
+function mutatedSource(spec) {
   let source = readFileSync(join(REPO, spec.file), 'utf8');
   for (const [from, to] of spec.edits) {
     const hits = source.split(from).length - 1;
@@ -621,12 +622,601 @@ const INSTALL = `(() => {
   return true;
 })()`;
 
+async function requireGpu(page) {
+  const gpu = await page.evaluate(() => {
+    const gl = globalThis.__kinect.renderer.getContext();
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    return {
+      renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
+      colorBufferFloat: !!gl.getExtension('EXT_color_buffer_float'),
+      buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight],
+    };
+  });
+  if (/swiftshader|software|llvmpipe/i.test(gpu.renderer)) {
+    throw new Error(`software rasteriser (${gpu.renderer}) - the result would prove nothing`);
+  }
+  if (!gpu.colorBufferFloat) throw new Error('no EXT_color_buffer_float: the surface memory is not running at float');
+  return gpu;
+}
+
+async function checkCameraMoves(page) {
+  console.log('\n== Camera moves ==');
+  const settle = () => page.evaluate(() => globalThis.__kinect.timeline.settled());
+  const park = (sec) => page.evaluate(async (sec) => {
+    const k = globalThis.__kinect;
+    await k.timeline.transport().seek(sec);
+    await k.timeline.settled();
+  }, sec);
+  const snapshot = () => page.evaluate(() => {
+    const k = globalThis.__kinect;
+    const { composition: { camera, ...composition }, ...project } = k.keyframes.project();
+    const cameraInView = k.viewCamera();
+    return {
+      camera, project: { ...project, composition }, range: k.editor.clipRange(), depth: k.keyframes.undo.depth(),
+      time: k.timeline.read().programSec,
+      freeView: cameraInView === k.freeCamera,
+      programView: cameraInView === k.programCamera,
+    };
+  });
+  const shot = async (name) => {
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'camera-move-' + name + '.png') });
+  };
+  const sample = (label, sec) => page.evaluate(async ({ label, sec }) => {
+    const k = globalThis.__kinect;
+    await k.timeline.transport().seek(sec);
+    globalThis.__kf.grab(label);
+    return { position: k.viewCamera().position.toArray(), time: k.timeline.read().programSec };
+  }, { label, sec });
+  const compare = (a, b) => page.evaluate(([a, b]) => globalThis.__kf.diff(a, b), [a, b]);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const distance = (a, b) => Math.hypot(...a.map((v, i) => v - b[i]));
+  const isDifferent = (pixels) => pixels.max >= CONTROL_MIN && pixels.pct >= CONTROL_MIN_PCT;
+  const undo = async () => {
+    await page.keyboard.press('Control+z');
+    await settle();
+    return snapshot();
+  };
+
+  await page.getByRole('tab', { name: 'Camera', exact: true }).click();
+  const openMove = page.locator('#camMove');
+  const hasMove = await openMove.isVisible();
+  check(hasMove, 'the Camera tab offers Camera move');
+  if (!hasMove) return;
+
+  const start = 2;
+  const end = 6;
+  const probe = 5;
+  const dialog = page.locator('#camMoveDialog');
+  const button = (name) => dialog.getByRole('button', { name, exact: true });
+  const duration = dialog.locator('#camMoveDuration');
+  const editDuration = async () => {
+    await duration.fill('4');
+    await duration.press('Tab');
+  };
+  const cameraView = page.locator('#tCamView');
+  const cameraKey = page.getByRole('button', { name: 'Camera keyframe', exact: true });
+
+  // A stationary fixture camera gives a same-frame control for camera-induced pixel changes.
+  await park(1);
+  await page.keyboard.press('i');
+  await park(8);
+  await page.keyboard.press('o');
+  for (const time of [1, start, 4, end, 7]) {
+    await park(time);
+    await cameraKey.click();
+  }
+  await park(start);
+  const original = await snapshot();
+  const times = original.camera.map((key) => key.t);
+  const fixtureReady = same(times, [1, start, 4, end, 7])
+    && original.range.in === 1 && original.range.out === 8 && original.freeView;
+  check(fixtureReady, 'fixture has keys at both move boundaries, inside and outside, plus a separate export range',
+    `keys ${times.join(', ')}, export ${original.range.in}–${original.range.out}s`);
+  if (!fixtureReady) return;
+
+  await openMove.click();
+  await dialog.waitFor({ state: 'visible' });
+  check((await button('Slow push').getAttribute('aria-pressed')) === 'true', 'Slow push is the default move');
+  check(await duration.inputValue() === '3', 'the first draft is three seconds');
+  await button('Arc').click();
+  await duration.fill('0');
+  check(await button('Apply').isDisabled() && await button('Replay preview').isDisabled(),
+    'a zero duration blocks both Apply and Replay preview');
+  await editDuration();
+  const rangeText = await dialog.locator('#camMoveRange').innerText();
+  const replaceText = await dialog.locator('#camMoveOverwrite').innerText();
+  check(rangeText === '00:02.000 – 00:06.000' && /\b3\b/.test(replaceText),
+    'the four-second draft shows its range and counts both boundary keys and the interior key',
+    `${rangeText}, ${replaceText}`);
+  const anchor = original.camera.find((key) => key.t === start).value.position;
+  await page.waitForFunction((time) => globalThis.__kinect.timeline.read().programSec >= time,
+    end, { timeout: 20000 });
+  await button('Replay preview').click();
+  const replay = await page.waitForFunction(({ anchor, start, end }) => {
+    const k = globalThis.__kinect;
+    const time = k.timeline.read().programSec;
+    const at = k.viewCamera().position.toArray();
+    const metres = Math.hypot(...at.map((v, i) => v - anchor[i]));
+    return time > start && time < end - 1 && metres > 0.025 ? { time, metres } : false;
+  }, { anchor, start, end }, { timeout: 10000 }).then((handle) => handle.jsonValue(), () => null);
+  check(replay !== null, 'Replay preview restarts and moves the visible camera',
+    replay ? `${replay.time.toFixed(3)}s, ${replay.metres.toFixed(3)} m from the keyed start` : 'no movement after restarting');
+  check(await page.locator('#tCamMoveRange').isVisible(), 'the ruler marks the keys the move will write');
+  await button('Stop preview').click();
+  const stoppedFrame = await page.evaluate(() => globalThis.__kinect.timeline.read().programSec);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  check(await button('Replay preview').isVisible()
+    && await page.evaluate(() => globalThis.__kinect.timeline.read().programSec) === stoppedFrame,
+    'Stop preview holds the current frame and offers a replay');
+  const draft = await snapshot();
+  check(same(draft.camera, original.camera) && same(draft.project, original.project)
+    && same(draft.range, original.range) && draft.depth === original.depth,
+  'the draft leaves keys, project, range and undo depth intact');
+  await shot('arc-preview');
+  await button('Cancel').click();
+  await dialog.waitFor({ state: 'hidden' });
+  await settle();
+  check(await page.locator('#tCamMoveRange').isHidden(), 'Cancel clears the camera move range from the ruler');
+  check(same(await snapshot(), original), 'Cancel restores the document, playhead and calling viewport');
+  for (const dismiss of ['Close', 'Escape']) {
+    await openMove.click();
+    await dialog.waitFor({ state: 'visible' });
+    if (dismiss === 'Close') await button('Close').click();
+    else await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await settle();
+    check(same(await snapshot(), original), `${dismiss} dismisses the audition without writing keys`);
+  }
+
+  await cameraView.click();
+  await settle();
+  const still = await sample('still', probe);
+  await sample('still-repeat', probe);
+  const repeat = await compare('still', 'still-repeat');
+  check(repeat.max <= SAME_MAX, 'repeating the same camera and source frame reproduces the picture', show(repeat));
+
+  const moves = [['Slow push', 'push'], ['Sideways reveal', 'reveal'], ['Arc', 'arc']];
+  const samples = [];
+  for (const [name, id] of moves) {
+    await park(start);
+    const before = await snapshot();
+    await openMove.click();
+    await button(name).click();
+    check((await button(name).getAttribute('aria-pressed')) === 'true', `${name} is selected`);
+    await editDuration();
+    await button('Apply').click();
+    await dialog.waitFor({ state: 'hidden' });
+    await settle();
+
+    const applied = await snapshot();
+    const inside = (keys) => keys.filter((key) => key.t >= start && key.t <= end);
+    const outside = (keys) => keys.filter((key) => key.t < start || key.t > end);
+    const keys = inside(applied.camera);
+    check(keys.length >= 2 && keys[0].t === start && keys.at(-1).t === end
+      && !keys.some((key) => same(key, before.camera.find((old) => old.t === 4))),
+    `${name} replaces the inclusive interval with camera pose keys`,
+    `keys at ${keys.map((key) => key.t.toFixed(3)).join(', ')}s`);
+    check(same(outside(applied.camera), outside(before.camera)) && same(applied.range, before.range)
+      && same(applied.project, before.project), `${name} leaves outside keys and export range intact`);
+    check(applied.depth === before.depth + 1, `${name} adds one undo step`, `${before.depth} → ${applied.depth}`);
+
+    if (!applied.programView) await cameraView.click();
+    await settle();
+    const measured = await sample(id, probe);
+    samples.push(measured);
+    const pixels = await compare('still', id);
+    const metres = distance(still.position, measured.position);
+    check(measured.time === still.time && metres > 0.025 && isDifferent(pixels),
+      `${name} changes the camera and rendered pixels at the same source frame`,
+      `${metres.toFixed(3)} m, ${show(pixels)}`);
+    await shot(id + '-applied');
+
+    if (same(applied.camera, before.camera)) return;
+    if (id === 'arc') {
+      const cameraLane = page.locator('#tBeds .tlane[data-owner="camera"] .tkey');
+      check(await cameraLane.count() === applied.camera.length, 'the generated keys appear in the ordinary Camera lane');
+      // Separate the boundary from its one-frame neighbour before hitting either marker.
+      await park(start);
+      for (let i = 0; i < 8; i++) await page.keyboard.press('=');
+      await cameraLane.nth(1).click();
+      const selected = await page.evaluate(() => globalThis.__kinect.editor.selection());
+      check(selected?.owner === 'camera' && selected.t === start, 'the generated start key is selectable in the lane');
+      await page.locator('#tDeleteKey').click();
+      const edited = await snapshot();
+      check(same(edited.camera, applied.camera.filter((key) => key.t !== start)),
+        'the ordinary key editor deletes just the selected generated key');
+      check(same((await undo()).camera, applied.camera), 'Undo restores the deleted generated key');
+      await page.keyboard.press('f');
+    }
+
+    const undone = await undo();
+    check(same(undone.camera, before.camera) && same(undone.project, before.project)
+      && same(undone.range, before.range) && undone.depth === before.depth,
+    `one Undo restores the camera track before ${name}`);
+  }
+  for (let i = 0; i < moves.length; i++) {
+    for (let j = i + 1; j < moves.length; j++) {
+      const pixels = await compare(moves[i][1], moves[j][1]);
+      const metres = distance(samples[i].position, samples[j].position);
+      check(metres > 0.025 && isDifferent(pixels), `${moves[i][0]} and ${moves[j][0]} produce different shots`,
+        `${metres.toFixed(3)} m, ${show(pixels)}`);
+    }
+  }
+}
+
+async function checkCameraMoveReview(page) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const base = await page.evaluate(() => globalThis.__kinect.keyframes.project());
+  const pose = (x, z) => ({ position: [x, 0, z], quaternion: [0, 0, 0, 1], fov: 50 });
+  const key = (t, x, z, handles = {}) => ({ t, value: pose(x, z), ...handles });
+  const park = (t) => page.evaluate((t) => globalThis.__kinect.timeline.transport().seek(t), t);
+  const open = page.locator('#camMove');
+  const dialog = page.locator('#camMoveDialog');
+  const button = (name) => dialog.getByRole('button', { name, exact: true });
+  const duration = dialog.locator('#camMoveDuration');
+  const selectView = async (program) => {
+    const isProgram = await page.evaluate(() => {
+      const k = globalThis.__kinect;
+      return k.viewCamera() === k.programCamera;
+    });
+    if (isProgram !== program) {
+      await page.locator('#tCamView').click();
+    }
+  };
+  const load = async (camera, outputFps = 30) => {
+    const doc = { ...base, outputFps, composition: { ...base.composition, camera } };
+    await page.evaluate(async (doc) => {
+      const k = globalThis.__kinect;
+      k.library.restoreProject(doc);
+      k.keyframes.undo.begin();
+      await k.timeline.settled();
+    }, doc);
+    return page.evaluate(() => globalThis.__kinect.keyframes.project().composition.camera);
+  };
+  const draft = async (name, seconds) => {
+    await open.click();
+    await button(name).click();
+    await duration.fill(String(seconds));
+    await page.waitForFunction(() => !document.querySelector('#camMoveApply').disabled);
+  };
+  const apply = async () => {
+    await button('Apply').click();
+    await dialog.waitFor({ state: 'hidden' });
+    return page.evaluate(() => globalThis.__kinect.keyframes.project());
+  };
+  const reopen = (doc) => page.evaluate(async (doc) => {
+    const k = globalThis.__kinect;
+    try {
+      await k.library.loadProject('camera-move-proof', doc);
+      return { keys: k.keyframes.project().composition.camera };
+    } catch (error) {
+      return { error: error.message };
+    }
+  }, doc);
+  const readRendered = (frames, label = null) => page.evaluate(async ({ frames, label }) => {
+    const k = globalThis.__kinect;
+    const transport = k.timeline.transport();
+    // Keep the audition parked while the instrument seeks to exact output frames.
+    transport.nextDueMs = Infinity;
+    const poses = [];
+    for (const frame of frames) {
+      await transport.seek(frame / transport.outputFps);
+      const camera = k.viewCamera();
+      poses.push([transport.frame, ...camera.position.toArray(), ...camera.quaternion.toArray(), camera.fov]);
+      if (label) globalThis.__kf.grab(`${label}-${frame}`);
+    }
+    return poses;
+  }, { frames, label });
+
+  await page.getByRole('tab', { name: 'Camera', exact: true }).click();
+  await selectView(true);
+
+  console.log('\n== Camera move review: deliverable transport ==');
+  await park(2);
+  const routePath = '**/deliverables/camera-move-race-proof';
+  const releaseFetch = Promise.withResolvers();
+  const body = await page.evaluate(() => ({ ...globalThis.__kinect.library.activeDeliverable(), in: 6, out: null }));
+  await page.route(routePath, async (route) => {
+    await releaseFetch.promise;
+    await route.fulfill({ json: { body } });
+  });
+  try {
+    await Promise.all([page.waitForRequest(routePath), page.evaluate(() => {
+      const transport = globalThis.__kinect.timeline.transport();
+      const seekNow = transport.seekNow;
+      const gate = Promise.withResolvers();
+      globalThis.__finishDeliverableSeek = () => {
+        transport.seekNow = seekNow;
+        gate.resolve();
+      };
+      transport.seekNow = async function (sec, options) {
+        if (sec === 6) await gate.promise;
+        return seekNow.call(this, sec, options);
+      };
+      const picker = document.querySelector('#tDeliverable');
+      picker.add(new Option('Camera move race proof', 'camera-move-race-proof', true, true));
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    })]);
+    check(await open.isDisabled(), 'deliverable fetch blocks Camera move');
+    releaseFetch.resolve();
+    await page.waitForFunction(() => globalThis.__kinect.editor.clipRange().in === 6);
+    const blockedDuringSeek = await open.isDisabled();
+    check(blockedDuringSeek, 'deliverable range adoption blocks Camera move through the queued seek');
+    if (!blockedDuringSeek) await open.click();
+    await page.evaluate(async () => {
+      globalThis.__finishDeliverableSeek();
+      delete globalThis.__finishDeliverableSeek;
+      await globalThis.__kinect.timeline.settled();
+    });
+    if (blockedDuringSeek) await open.click();
+    await button('Cancel').click();
+    await dialog.waitFor({ state: 'hidden' });
+    const landed = await page.evaluate(() => globalThis.__kinect.timeline.read().programSec);
+    const openingTime = blockedDuringSeek ? 6 : 2;
+    check(landed === openingTime, 'Cancel returns to the playhead that opened the draft',
+      `opened at ${openingTime}s, returned to ${landed}s`);
+  } finally {
+    releaseFetch.resolve();
+    await page.evaluate(() => {
+      globalThis.__finishDeliverableSeek?.();
+      delete globalThis.__finishDeliverableSeek;
+      const k = globalThis.__kinect;
+      k.library.applyDeliverable({ ...k.library.activeDeliverable(), in: 0, out: null });
+      document.querySelector('#tDeliverable option[value="camera-move-race-proof"]')?.remove();
+    });
+    await page.unroute(routePath);
+  }
+
+  console.log('\n== Camera move review: Add clips ==');
+  await park(2);
+  await page.getByRole('button', { name: 'Add clips', exact: true }).click();
+  const picker = page.getByRole('dialog', { name: 'Add clips' });
+  const localTiles = picker.locator('.tp-tile:not([aria-disabled="true"])');
+  await localTiles.first().waitFor();
+  const takes = await localTiles.evaluateAll((tiles) => tiles.map((tile) => ({
+    id: tile.dataset.take, hash: tile.dataset.key,
+  })));
+  const extra = takes.find(({ id }) => id !== TAKE);
+  const picked = extra ? [extra.id, TAKE] : [TAKE];
+  for (const id of picked) await picker.getByRole('button', { name: id, exact: true }).press('Enter');
+  const clipsBefore = await page.evaluate(() => globalThis.__kinect.timeline.clips().length);
+  const finishFetch = Promise.withResolvers();
+  const helloPath = extra ? `**/capture/${encodeURIComponent(extra.hash)}/hello` : null;
+  if (helloPath) await page.route(helloPath, async (route) => {
+    await finishFetch.promise;
+    await route.continue();
+  });
+  await page.evaluate((count) => {
+    const k = globalThis.__kinect;
+    const transport = k.timeline.transport();
+    const seekNow = transport.seekNow;
+    const gate = Promise.withResolvers();
+    globalThis.__clipAddSeek = {
+      entered: false,
+      release() {
+        transport.seekNow = seekNow;
+        gate.resolve();
+      },
+    };
+    transport.seekNow = async function (...args) {
+      if (k.timeline.clips().length === count) {
+        globalThis.__clipAddSeek.entered = true;
+        await gate.promise;
+      }
+      return seekNow.apply(this, args);
+    };
+  }, clipsBefore + picked.length);
+  const tryMove = async () => {
+    const disabled = await open.isDisabled();
+    await open.dispatchEvent('click');
+    return disabled && await dialog.isHidden();
+  };
+  const dismissUnexpectedMove = async () => {
+    if (await dialog.isHidden()) return;
+    await button('Cancel').click();
+    await dialog.waitFor({ state: 'hidden' });
+  };
+  try {
+    const confirmation = picker.getByRole('button', { name: 'Add to the edit' });
+    if (helloPath) {
+      await Promise.all([page.waitForRequest(helloPath), confirmation.click()]);
+      check(await picker.isHidden() && await tryMove(), 'opening picked footage blocks Camera move after the picker closes');
+      await dismissUnexpectedMove();
+    } else {
+      console.log('  SKIP  holding a footage response requires a second openable take');
+      await confirmation.click();
+    }
+    finishFetch.resolve();
+    await page.waitForFunction(() => globalThis.__clipAddSeek.entered);
+    check(await tryMove(), 'Add clips blocks Camera move through the final seek');
+    await page.evaluate(() => globalThis.__clipAddSeek.release());
+    await dismissUnexpectedMove();
+    await page.waitForFunction(() => !document.querySelector('#camMove').disabled);
+    const inserted = await page.evaluate(async (from) => {
+      const k = globalThis.__kinect;
+      await k.timeline.settled();
+      return { clips: k.timeline.clips().slice(from), time: k.timeline.read().programSec };
+    }, clipsBefore);
+    const { clips, time } = inserted;
+    check(same(clips.map((clip) => clip.take.id), picked) && time === 2 && clips[0].start === 2
+      && clips.slice(1).every((clip, i) => clip.start === clips[i].end),
+    'the selected clips finish in pick order and Camera move becomes available', `${picked.join(', ')} at ${time}s`);
+  } finally {
+    finishFetch.resolve();
+    await page.evaluate(() => {
+      globalThis.__clipAddSeek.release();
+      delete globalThis.__clipAddSeek;
+    });
+    if (helloPath) await page.unroute(helloPath);
+  }
+
+  console.log('\n== Camera move review: inherited tangents ==');
+  const neighbours = [key(1, 2, 0), key(2, 0, 4), key(4, 0, 4), key(5, -2, 7)];
+  for (const [name, axis, sign] of [['Slow push', 2, -1], ['Sideways reveal', 0, 1], ['Arc', 0, 1]]) {
+    await load(neighbours, 24);
+    await park(2);
+    await draft(name, 2);
+    const frames = [48, 49, 54, 72, 90, 95, 96];
+    const preview = await readRendered(frames);
+    const doc = await apply();
+    const applied = await readRendered(frames);
+    const reopened = await reopen(doc);
+    const replayed = reopened.error ? [] : await readRendered(frames);
+    const travel = await page.evaluate(({ axis, sign }) => {
+      const k = globalThis.__kinect;
+      return Array.from({ length: 49 }, (_, i) => sign * k.keyframes.valueAt('camera', 2 + i / 24).position[axis]);
+    }, { axis, sign });
+    const minStep = Math.min(...travel.slice(1).map((value, i) => value - travel[i]));
+    const atQuarter = preview[2][axis + 1] - preview[0][axis + 1];
+    check(minStep > 1e-5 && sign * atQuarter > 1e-5, `${name} travels forward on every 24fps interval with inherited keys`,
+      `smallest signed step ${minStep.toFixed(5)}m, at +0.25s ${atQuarter.toFixed(5)}m on axis ${axis}`);
+    check(same(preview.map((value) => value[0]), frames) && same(preview, applied) && same(applied, replayed),
+      `${name} renders the same sampled poses in preview, after Apply and after reopen`, reopened.error ?? `${frames.length} poses`);
+  }
+
+  console.log('\n== Camera move review: custom splice easing ==');
+  const lateIn = [[1, 1]];
+  const lateOut = [[1, 1], [1, 1]];
+  const earlyOut = [[0, 0]];
+  const earlyIn = [[0, 0], [0, 0]];
+  for (const [label, first, last] of [['exact cuts', 2, 4], ['between keys', 2.5, 3.5]]) {
+    const exact = first === 2;
+    const original = await load([
+      key(1, 0, 4, { easeOut: lateOut }), key(first, 1, 4, { easeIn: lateIn }), key(first, 0, 4),
+      key(last, 0, 4), key(last, 1, 4, { easeOut: earlyOut }), key(5, 0, 4, { easeIn: earlyIn }),
+    ], 24);
+    const beforeCut = [30, 36, 42, 47];
+    const outsideFrames = [...beforeCut, 48, 102, 120];
+    const prior = exact ? await readRendered(outsideFrames, 'original-cut') : null;
+    await park(2);
+    await draft('Slow push', 2);
+    const replaceText = await dialog.locator('#camMoveOverwrite').innerText();
+    const moveFrames = [48, 49, 54, 72, 90, 95, 96];
+    const preview = exact ? await readRendered(moveFrames) : null;
+    const doc = await apply();
+    const keys = doc.composition.camera;
+    const outside = (keys) => keys.filter(({ t }) => t < 2 || t > 4);
+    check(same(outside(keys), outside(original)) && same(keys.find(({ t }) => t === 2)?.easeIn, lateIn)
+      && same(keys.find(({ t }) => t === 4)?.easeOut, earlyOut), `${label} keep both outside keys and their matching handles`);
+    const applied = exact ? await readRendered(outsideFrames, 'applied-cut') : null;
+    const reopened = await reopen(doc);
+    check(same(reopened.keys, keys), `${label} reopen through the real project loader`, reopened.error);
+    if (exact) {
+      const opening = keys.filter(({ t }) => t === 2);
+      const closing = keys.filter(({ t }) => t === 4);
+      check(opening.length === 2 && same(opening[0], original[1]) && same(opening[1].value, original[2].value)
+        && closing.length === 1 && !same(closing[0].value, original[3].value)
+        && !same(closing[0].value, original[4].value) && replaceText === 'Apply replaces 3 camera keys.',
+      'the incoming cut key stays first, the generated start goes last and both closing keys count as replaced',
+      `${opening.length} opening, ${closing.length} closing. ${replaceText}`);
+      const restored = reopened.error ? [] : await readRendered(outsideFrames, 'restored-cut');
+      const maxDiff = await page.evaluate(({ frames, restored }) => Math.max(...frames.flatMap((frame) => [
+        globalThis.__kf.diff(`original-cut-${frame}`, `applied-cut-${frame}`).max,
+        ...(restored ? [globalThis.__kf.diff(`original-cut-${frame}`, `restored-cut-${frame}`).max] : []),
+      ])), { frames: beforeCut, restored: !reopened.error });
+      check(same(prior.map(([frame]) => frame), outsideFrames) && same(prior.slice(0, 5), applied.slice(0, 5))
+        && same(applied, restored) && maxDiff <= SAME_MAX,
+        'rendered frames before the opening cut and the pose at the cut survive Apply and reopen',
+        `${beforeCut.length} preceding frames, max pixel delta ${maxDiff}/255`);
+      check(!same(prior[5], applied[5]) && same(prior[6], applied[6]),
+        'the replaced closing cut changes the join and still lands on the ordinary outside key');
+      check(!reopened.error && same(preview, await readRendered(moveFrames)),
+        'the move from the opening cut renders the preview poses after reopen', `${moveFrames.length} poses`);
+    }
+  }
+
+  await load([key(1, 0, 4, { easeOut: lateOut })]);
+  await park(2);
+  await open.click();
+  await page.waitForFunction(() => !document.querySelector('#camMoveApply').disabled
+    || document.querySelector('#camMoveStatus').textContent.includes('timing curve that folds'));
+  check(await button('Apply').isDisabled(), 'a folding join with a previously unused handle blocks Apply');
+  await button('Cancel').click();
+  await dialog.waitFor({ state: 'hidden' });
+
+  console.log('\n== Camera move review: short ranges ==');
+  const shortEnd = 54 / 24;
+  await load([key(1, 2, 0), key(2, 0, 4), key(2.125, 1, 4), key(2.125, 0, 4),
+    key(shortEnd, 0, 4), key(5, -2, 7)], 24);
+  await park(2);
+  await open.click();
+  for (const frames of [1, 2]) {
+    await duration.fill(String(frames / 24));
+    const status = await dialog.locator('#camMoveStatus').innerText();
+    check(await button('Apply').isDisabled() && /longer duration/.test(status),
+      `a ${frames}-frame move at 24fps is too short to Apply`);
+  }
+  await button('Arc').click();
+  await duration.fill('0.25');
+  const short = await apply();
+  const knots = short.composition.camera.filter(({ t }) => t >= 2 && t <= shortEnd).map(({ t }) => t);
+  const shortReopen = await reopen(short);
+  check(knots.length >= 5 && knots[0] === 2 && knots.at(-1) === shortEnd
+    && knots.slice(1).every((t, i) => t > knots[i]) && same(shortReopen.keys, short.composition.camera),
+  'a quarter-second Arc replaces an interior cut with distinct knots and reopens at 24fps', shortReopen.error);
+
+  console.log('\n== Camera move review: stopped preview resize ==');
+  await load(neighbours, 24);
+  await page.evaluate(() => globalThis.__kinect.editor.setClipRange(0, 2.25));
+  await park(2);
+  await draft('Slow push', 2);
+  await page.waitForFunction(() => globalThis.__kinect.timeline.read().programSec >= 2.5);
+  await button('Stop preview').click();
+  const heldFrame = () => page.evaluate(() => {
+    const k = globalThis.__kinect;
+    const gl = k.renderer.getContext();
+    return {
+      time: k.timeline.read().programSec, out: k.editor.clipRange().out,
+      pose: [...k.programCamera.position.toArray(), ...k.programCamera.quaternion.toArray(), k.programCamera.fov],
+      renders: k.timeline.counters.renders, buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight],
+      stopped: document.querySelector('#camMovePreview').textContent === 'Replay preview',
+    };
+  });
+  const resizeTo = async (viewport) => {
+    const priorResizes = await page.evaluate(() => globalThis.__kinect.editor.stageResizes());
+    await page.setViewportSize(viewport);
+    await page.waitForFunction((before) => globalThis.__kinect.editor.stageResizes() > before, priorResizes);
+    await page.evaluate(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await globalThis.__kinect.timeline.settled();
+    });
+  };
+  const viewport = page.viewportSize();
+  const held = await heldFrame();
+  await resizeTo({ ...viewport, width: viewport.width + 120 });
+  const wider = await heldFrame();
+  await resizeTo({ width: viewport.width - 200, height: viewport.height - 100 });
+  const smaller = await heldFrame();
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, 'camera-move-stopped-resize.png') });
+  await resizeTo(viewport);
+  const restored = await heldFrame();
+  const resized = [wider, smaller, restored];
+  const buffers = [held, ...resized].map(({ buffer }) => buffer.join('x'));
+  check(held.time > held.out && buffers[1] === buffers[0] && buffers[2] !== buffers[0] && buffers[3] === buffers[0]
+    && resized.every((frame, i) => frame.renders > (i ? resized[i - 1] : held).renders
+      && frame.stopped && frame.time === held.time && frame.out === held.out && same(frame.pose, held.pose)),
+  'resizing redraws the same stopped preview beyond the export range',
+  `${[held, ...resized].map(({ time }) => time).join(' → ')}s, out ${held.out}s, buffers ${buffers.join(' → ')}`);
+  await button('Cancel').click();
+  await dialog.waitFor({ state: 'hidden' });
+  await page.evaluate(() => globalThis.__kinect.editor.setClipRange(0, null));
+
+  await load(base.composition.camera, base.outputFps);
+  await selectView(false);
+}
+
+const mutationNames = Object.keys(MUTATIONS).filter((name) => Boolean(MUTATIONS[name].cameraMoves) === CAMERA_MOVES);
+if (MUTATE && !mutationNames.includes(MUTATE)) {
+  throw new Error(`unknown mutation ${MUTATE} - have ${mutationNames.join(', ')}`);
+}
+
 const { chromium } = await loadPlaywright();
 // The full chromium build rather than the headless shell, which can land on SwiftShader
 // with no EXT_color_buffer_float and agree with itself for the wrong reason.
 const browser = await chromium.launch({ channel: 'chromium', headless: !HEADED });
 const context = await browser.newContext({
-  viewport: { width: STAGE.width, height: STAGE.height + CHROME_H_GUESS },
+  viewport: CAMERA_MOVES ? { width: 1280, height: 820 }
+    : { width: STAGE.width, height: STAGE.height + CHROME_H_GUESS },
   deviceScaleFactor: 1,
 });
 
@@ -652,7 +1242,7 @@ await page.route('**/favicon.ico', (route) => route.fulfill({ status: 204, body:
 let mutantServed = 0;
 let mutantPath = null;
 if (MUTATE) {
-  const { file, body } = mutatedSource();
+  const { file, body } = mutatedSource(MUTATIONS[MUTATE]);
   mutantPath = servedAt(file);
   await page.route((url) => url.pathname === mutantPath, (route) => {
     mutantServed++;
@@ -687,6 +1277,29 @@ await page.waitForFunction(() => !!globalThis.__kinect.timeline.transport(), nul
 // pre-lane measurement can match. So the open is waited for first, and the loop is left in place
 // for the resize itself.
 await page.waitForFunction(() => globalThis.__kinect.takeOpened(), null, { timeout: 60000 });
+if (CAMERA_MOVES) {
+  try {
+    if (SOURCE_DURATION < 8) throw new Error(`Camera moves need an eight-second take; ${TAKE} holds ${SOURCE_DURATION.toFixed(2)}s`);
+    await page.evaluate(INSTALL);
+    const gpu = await requireGpu(page);
+    console.log(`[keyframe] ${gpu.renderer}, initial buffer ${gpu.buffer.join('x')}, take ${TAKE}: `
+      + `${TIMES.length} frames, ${SOURCE_DURATION.toFixed(2)}s`);
+    if (!MUTATE) await checkCameraMoveReview(page);
+    await checkCameraMoves(page);
+    check(errors.length === 0, 'the page logged no errors', errors.slice(0, 3).join(' | '));
+    console.log(`\n[keyframe] ${assertions} assertions, ${failures} failed`);
+    console.log(`[keyframe] ${failures ? 'FAIL' : 'PASS'}`);
+    if (MUTATE) console.log(`[keyframe] it should redden: ${MUTATIONS[MUTATE].fails}`);
+    process.exitCode = failures ? 1 : 0;
+  } catch (error) {
+    console.log(`\n[keyframe] DID NOT RUN - ${error.message}`);
+    console.log(`[keyframe] ${assertions} assertions ran, ${failures} failed before the interruption`);
+    process.exitCode = 2;
+  } finally {
+    await browser.close();
+  }
+  process.exit(process.exitCode);
+}
 // Measured, resized, and measured again: the lane stack is built after the transport exists and
 // a strip read before it has its rows is a strip that grows under the viewport that was sized to
 // it, leaving the stage smaller than the figures below are written for.
@@ -739,19 +1352,7 @@ for (let attempt = 0; attempt < 12; attempt++) {
 await (await page.context().newCDPSession(page)).send('HeapProfiler.collectGarbage');
 await page.evaluate(INSTALL);
 
-const gpu = await page.evaluate(() => {
-  const gl = globalThis.__kinect.renderer.getContext();
-  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-  return {
-    renderer: dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER),
-    colorBufferFloat: !!gl.getExtension('EXT_color_buffer_float'),
-    buffer: [gl.drawingBufferWidth, gl.drawingBufferHeight],
-  };
-});
-if (/swiftshader|software|llvmpipe/i.test(gpu.renderer)) {
-  throw new Error(`software rasteriser (${gpu.renderer}) - the result would prove nothing`);
-}
-if (!gpu.colorBufferFloat) throw new Error('no EXT_color_buffer_float: the surface memory is not running at float');
+const gpu = await requireGpu(page);
 // Every geometric number here is in stage pixels, so a stage of another size makes each of them a
 // measurement of somewhere else. A throw rather than a row: wrong units test nothing.
 if (gpu.buffer[0] !== STAGE.width || gpu.buffer[1] !== STAGE.height) {

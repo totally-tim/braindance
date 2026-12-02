@@ -510,6 +510,36 @@ every later section reads as a timeout.
   quaternion and every key is hit, so identity rotations hide it.
 - **`chrome-in-frame`** — the furniture goes back inside the frame.
 
+Pass `--camera-moves` to run only the Camera move journey. Use a fresh synthetic take of at
+least eight seconds and put screenshots outside the checkout:
+
+```
+node tools/keyframe-check.mjs --url http://localhost:8080 --take sample --camera-moves --shots /tmp/camera-move-shots
+```
+
+The journey replays and cancels a draft, then applies Slow push, Sideways reveal and Arc.
+It checks the replacement count, outside keys, the export range, editing a generated key
+in the Camera lane and one-step undo. It compares each move with a still camera and with
+the other moves at the same source frame.
+
+The review cases hold a deliverable response and its range seek separately, then hold the
+Add clips batch through its final seek. With a second openable take, they also hold its
+footage response after the picker closes. The cases sample each move at 24 fps through Apply
+and reopen, compare the rendered frames leading into an opening cut, and check custom
+easing, a folding join, and one-frame, two-frame and quarter-second ranges. Resizing
+redraws a stopped draft at the same frame and pose beyond the export range, including
+when the viewport changes and the fitted buffer keeps its size.
+
+At an opening cut, the incoming key stays and the generated start replaces the outgoing
+key. At a closing cut, both keys are replaced and the generated end inherits the outgoing
+handle. Outside keys keep their poses and handles. A neighboring key can pull a boundary
+tangent, so the first or last internal output frame gets an ordinary camera key sampled
+from the move alone. Interpolation near a join can change even when neighboring keys keep
+their poses. A higher output frame rate can expose times between a boundary and its guard key.
+
+Add `--mutate camera-move-apply-skips-keys` to drop the Apply write in the browser context.
+Slow push then fails the key replacement, undo depth and same-frame picture rows.
+
 ## `export-check`
 
 The look is resolution-relative, an exported frame is the frame the editor showed, no wall clock
