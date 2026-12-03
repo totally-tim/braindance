@@ -167,6 +167,7 @@ node tools/build-native.mjs        # builds libfreenect2 into vendor/prefix, the
 node tools/fake-grabber.mjs        # a grabber that needs no sensor, for driving the server
 node tools/make-sample.mjs         # a synthetic capture, so a clone with no Kinect has one to loop
 node tools/make-fixture.js         # loops one short capture into an arbitrarily long one
+node tools/import-depth.mjs        # imports external depth/video or procedural scenes into a format-1 .knct capture
 node tools/sweep-all.mjs           # every mutation of --tools a,b; with none, the five browser tools, which need a server and hours
 tools/mutation-verdict.mjs         # the two readings of a run: a mutation run for sweep-all, a plain run for suite
 node tools/suite.mjs               # the proof tools in three stages, one verdict line per tool

@@ -1,0 +1,169 @@
+{
+  "format": 1,
+  "id": "relight",
+  "version": "1.0.0",
+  "title": "Relight",
+  "params": {
+    "amount": {
+      "def": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "kind": "scalar",
+      "label": "relight",
+      "panel": {
+        "group": "relight"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "relight"
+      },
+      "role": "master"
+    },
+    "azimuth": {
+      "def": 35,
+      "min": -180,
+      "max": 180,
+      "step": 1,
+      "kind": "scalar",
+      "label": "azimuth",
+      "panel": {
+        "group": "relight"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "relightAzimuth",
+        "transform": "degToRad"
+      },
+      "under": "amount"
+    },
+    "elevation": {
+      "def": 35,
+      "min": -90,
+      "max": 90,
+      "step": 1,
+      "kind": "scalar",
+      "label": "elevation",
+      "panel": {
+        "group": "relight"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "relightElevation",
+        "transform": "degToRad"
+      },
+      "under": "amount"
+    },
+    "hue": {
+      "def": 40,
+      "min": 0,
+      "max": 360,
+      "step": 1,
+      "kind": "scalar",
+      "label": "hue",
+      "panel": {
+        "group": "relight"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "relightHue",
+        "transform": "degToRad"
+      },
+      "under": "amount"
+    },
+    "specular": {
+      "def": 0.45,
+      "min": 0,
+      "max": 2,
+      "step": 0.01,
+      "kind": "scalar",
+      "label": "specular",
+      "panel": {
+        "group": "relight"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "relightSpecular"
+      },
+      "under": "amount"
+    },
+    "ambient": {
+      "def": 0.25,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "kind": "scalar",
+      "label": "ambient",
+      "panel": {
+        "group": "relight"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "relightAmbient"
+      },
+      "under": "amount"
+    },
+    "flashlight": {
+      "def": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "kind": "scalar",
+      "label": "flashlight",
+      "panel": {
+        "group": "relight"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "relightFlashlight"
+      },
+      "under": "amount"
+    }
+  },
+  "panelGroups": [
+    {
+      "key": "relight",
+      "label": "Relight",
+      "tab": "look",
+      "lookgroup": true,
+      "collapses": true,
+      "after": "style",
+      "order": 40
+    }
+  ],
+  "varyings": [
+    {
+      "name": "vRelight",
+      "type": "vec2",
+      "init": "vec2(0.0)",
+      "order": 300
+    }
+  ],
+  "chunks": [
+    {
+      "stage": "v.decl",
+      "order": 300,
+      "file": "decl.vert.glsl"
+    },
+    {
+      "stage": "v.displace",
+      "order": 300,
+      "file": "normal.vert.glsl"
+    },
+    {
+      "stage": "f.decl",
+      "order": 400,
+      "file": "decl.frag.glsl"
+    },
+    {
+      "stage": "f.helpers",
+      "order": 200,
+      "file": "helpers.frag.glsl"
+    },
+    {
+      "stage": "f.tone",
+      "order": 350,
+      "file": "shade.frag.glsl"
+    }
+  ]
+}

@@ -52,6 +52,7 @@ export const MUTATION_EXEMPTIONS = [
   '/library/reveal/:id', '/projects/:name', '/projects/:name/rename', '/presets/:name',
   '/deliverables/:name', '/effects/:id', '/effect-refusals', '/jobs', '/jobs/claim',
   '/jobs/:id/finish', '/jobs/:id/heartbeat', '/jobs/:id/cancel', '/jobs/:id/requeue',
+  '/perform/pose',
 ];
 
 export function parse(argv, env = {}) {

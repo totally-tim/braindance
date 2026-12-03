@@ -202,6 +202,18 @@ export function createPointCloud(sourceCells, stateTexture, program) {
     // branches, so they compose with every reading instead of being a sixth and seventh one.
     thermal: { value: 0 },
     edges: { value: 0 },
+    // Relight and Infrared declare these uniforms in their packages.
+    relight: { value: 0 },
+    relightAzimuth: { value: 35 * Math.PI / 180 },
+    relightElevation: { value: 35 * Math.PI / 180 },
+    relightHue: { value: 40 * Math.PI / 180 },
+    relightSpecular: { value: 0.45 },
+    relightAmbient: { value: 0.25 },
+    relightFlashlight: { value: 0 },
+    infrared: { value: 0 },
+    infraredContrast: { value: 1.35 },
+    infraredFalloff: { value: 1 },
+    infraredGlow: { value: 0.35 },
     // The duotone, which is a tonal transform rather than a palette: the two poles hold
     // luminance as well as hue, so the near-black figure against a burning core comes out of
     // the same term that decides what colour the room is. The pair is baked, following

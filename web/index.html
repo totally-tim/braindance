@@ -480,7 +480,7 @@
     flex: none;
     height: 43px;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     border-bottom: 1px solid var(--line);
     background: var(--paper-1);
   }
@@ -492,16 +492,20 @@
      surface they are always visible - the hidden attribute is not set. */
   body.editing #panelTabs { display: none; }
   body.editing #panelTabs:not([hidden]) { display: grid; }
-  body.editing #panelTabs { grid-template-columns: repeat(5, 1fr); }
+  body.editing #panelTabs { grid-template-columns: repeat(6, 1fr); }
   body:not(.editing) #panelTabAudio { display: none; }
   .paneltab {
     min-width: 0;
+    padding: 0 2px;
     border: 0;
     border-radius: 0;
     background: transparent;
     color: var(--dim);
     font: inherit;
-    font-size: 11px;
+    font-size: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     cursor: pointer;
   }
   .paneltab:hover { color: var(--ink); background: var(--paper-2); }
@@ -1305,6 +1309,62 @@
   .taudio svg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .4; pointer-events: none; }
   .taudio span { position: relative; padding: 0 5px; pointer-events: none; }
   #tAddAudio { font-size: 10px; padding: 0 4px; }
+  #playGroup { border-top: 0; padding-top: 4px; margin-top: 0; }
+  .play-section { border-top: 1px solid var(--line); padding: 8px 0; }
+  .play-section:first-child { border-top: 0; padding-top: 4px; }
+  .play-section > summary {
+    display: flex; align-items: center; gap: 6px;
+    list-style: none; cursor: pointer; color: var(--ink);
+    font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
+    user-select: none;
+  }
+  .play-section > summary::-webkit-details-marker { display: none; }
+  .play-section > summary::before {
+    content: ''; width: 0; height: 0; flex: none;
+    border-left: 5px solid var(--dim); border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+  }
+  .play-section[open] > summary::before {
+    border-left: 4px solid transparent; border-right: 4px solid transparent;
+    border-top: 5px solid var(--accent); border-bottom: 0;
+  }
+  .play-section > summary:hover { color: var(--accent); }
+  .play-body { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
+  .play-sub { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .play-sub:first-child { border-top: 0; padding-top: 0; }
+  .play-subhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--ink); font-size: 11px; }
+  .play-readout { color: var(--dim); font-size: 10px; font-variant-numeric: tabular-nums; }
+  .play-meters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+  .play-meter { display: flex; flex-direction: column; align-items: center; gap: 3px; font-size: 9px; color: var(--dim); }
+  .play-meter-bar { width: 100%; height: 28px; background: var(--paper-1); border: 1px solid var(--line); display: flex; align-items: flex-end; }
+  .play-meter-bar > i { display: block; width: 100%; height: 0%; background: var(--accent); transition: height 40ms linear; }
+  .play-patch-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .play-patch-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 6px; background: var(--paper-1); border: 1px solid var(--line); font-size: 10px; }
+  .play-patch-item button { border: 1px solid var(--line); background: transparent; color: var(--dim); font: inherit; padding: 2px 6px; cursor: pointer; }
+  .play-patch-item button:hover { color: var(--ink); border-color: var(--line-3); }
+  .time-sculpture-controls, .ghost-guide-controls { display: flex; flex-direction: column; gap: 6px; }
+  .time-sculpture-row, .ghost-guide-row { display: flex; align-items: center; gap: 7px; }
+  .time-sculpture-row > span, .ghost-guide-row > span { flex: 0 0 64px; color: var(--dim); }
+  .ghost-guide-row > label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; color: var(--dim); }
+  .time-sculpture-row select, .ghost-guide-row select {
+    flex: 1; min-width: 0; height: 26px; padding: 0 6px;
+    border: 1px solid var(--line); border-radius: 0; background: var(--paper-1); color: var(--ink); font: inherit;
+  }
+  .time-sculpture-row output, .ghost-guide-row output { flex: 0 0 44px; text-align: right; font-variant-numeric: tabular-nums; }
+  .time-sculpture-actions, .ghost-guide-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+  .time-sculpture-actions button, .ghost-guide-actions button, .ghost-guide-row button {
+    flex: 1; padding: 5px 6px; border: 1px solid var(--line); border-radius: 0;
+    background: transparent; color: var(--dim); font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .ghost-guide-row button { flex: 0 0 auto; padding: 4px 8px; }
+  .time-sculpture-actions button:hover:not(:disabled), .ghost-guide-actions button:hover:not(:disabled), .ghost-guide-row button:hover:not(:disabled) {
+    border-color: var(--line-3); color: var(--ink);
+  }
+  .time-sculpture-actions button:disabled, .ghost-guide-actions button:disabled { opacity: 0.4; cursor: default; }
+  .time-sculpture-statues { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .time-sculpture-statues li { display: flex; align-items: center; gap: 6px; padding: 3px 6px; background: var(--paper-1); border: 1px solid var(--line); }
+  .time-sculpture-statues li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .time-sculpture-statues li button { border: 1px solid var(--line); background: transparent; color: var(--dim); font: inherit; padding: 2px 6px; cursor: pointer; }
+  .time-sculpture-status, .ghost-guide-status { color: var(--dim); font-size: 10px; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -1364,6 +1424,9 @@
             <button class="menu-command" id="tPreviewClear" type="button" role="menuitem">Clear previews</button>
             <output id="tPreviewStatus" aria-live="polite">Loading previews</output>
           </div>
+          <div class="menu-separator"></div>
+          <button class="menu-command" id="menuEffectLab" type="button" role="menuitem"><span>Effect Lab&hellip;</span><kbd></kbd></button>
+          <button class="menu-command" id="menuStereo" type="button" role="menuitem"><span>Stereo 3D: Off</span><kbd></kbd></button>
           <div class="menu-separator"></div>
           <button class="menu-command" id="menuState" type="button" role="menuitemcheckbox" aria-checked="false"><span>Stats for nerds</span><kbd></kbd></button>
         </div>
@@ -1442,6 +1505,7 @@
       <button class="paneltab" id="panelTabLook" type="button" role="tab" data-panel-tab="look" aria-selected="false">Effects</button>
       <button class="paneltab" id="panelTabRegion" type="button" role="tab" data-panel-tab="region" aria-selected="false">Region</button>
       <button class="paneltab" id="panelTabAudio" type="button" role="tab" data-panel-tab="audio" aria-selected="false">Audio</button>
+      <button class="paneltab" id="panelTabPlay" type="button" role="tab" data-panel-tab="play" aria-selected="false">Play</button>
     </div>
 
   <!-- Everything below scrolls. Left at its old indentation on purpose: this is a box
@@ -1534,6 +1598,13 @@
       </div>
       <div class="row"><span>lens</span><input id="camLens" type="range" min="8" max="300" step="0.1" value="22.7"><output id="camLensOut">22.7mm</output></div>
     </div>
+
+    <div class="group" id="cameraChoreoGroup" data-panel-tab="camera" hidden>
+      <label>Choreography</label>
+      <div id="cameraChoreoMount"></div>
+    </div>
+
+    <div class="group" id="playGroup" data-panel-tab="play" hidden></div>
 
     <!-- Everything between the camera group and here is generated from the registry at
          boot: the two Reading groups and the framing box, whose rows, headings and
@@ -1889,6 +1960,14 @@
     <div class="dialog-field">
       <span class="dialog-label">Trim</span>
       <b id="tExportTrim">&mdash;</b>
+    </div>
+    <div class="dialog-field">
+      <span class="dialog-label">Spatial export</span>
+      <div class="dialog-segments" id="exportSpatial">
+        <button id="tExportPostcard" type="button">Postcard .html</button>
+        <button id="tExportPly" type="button">Sculpted .ply</button>
+        <button id="tExportGlb" type="button">Sculpted .glb</button>
+      </div>
     </div>
     <!-- `save a copy` is still here, and it is the one control in this row that survives a
          render rather than starting one: `paintExportSave` enables it once there is an

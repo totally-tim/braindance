@@ -35,6 +35,7 @@ import { testTimer } from '../web/test-timers.js';
 import { Output } from './output.js';
 import { KeyStream } from './key-stream.js';
 import { requireMutation, originAllowed, sameOriginBrowser } from './http-guard.js';
+import { createPerformRelay } from './perform-relay.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
@@ -1363,6 +1364,22 @@ async function serveLocalTakes(req, res) {
 }
 
 const output = new Output({ presets: PRESETS, effects: EFFECTS });
+const performRelay = createPerformRelay();
+const servePerformPose = (req, res) => {
+  if (req.method === 'HEAD') {
+    sendJson(res, { pose: performRelay.latest() });
+    return;
+  }
+  return performRelay.handleHttp(req, res);
+};
+const servePerformEvents = (req, res) => {
+  if (req.method === 'HEAD') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform' });
+    res.end();
+    return;
+  }
+  return performRelay.handleHttp(req, res);
+};
 const sendOutput = (ws) => {
   for (const patch of output.messages()) ws.send(JSON.stringify({ programOut: patch }));
 };
@@ -1571,6 +1588,10 @@ const ROUTES = [
   { path: '/jobs/:id/heartbeat', pattern: /^\/jobs\/([^/]+)\/heartbeat$/, write: { methods: ['POST'], run: serveJobHeartbeat } },
   { path: '/jobs/:id/cancel', pattern: /^\/jobs\/([^/]+)\/cancel$/, write: { methods: ['POST'], run: serveJobCancel } },
   { path: '/jobs/:id/requeue', pattern: /^\/jobs\/([^/]+)\/requeue$/, write: { methods: ['POST'], run: serveJobRequeue } },
+
+  // ---- remote performance pose relay
+  { path: '/perform/pose', pattern: /^\/perform\/pose$/, read: servePerformPose, write: { methods: ['POST'], run: (req, res) => performRelay.handleHttp(req, res) } },
+  { path: '/perform/pose/events', pattern: /^\/perform\/pose\/events$/, read: servePerformEvents },
 ];
 
 // The namespaces the table owns, taken from the table: every `path` starts with a literal segment,
@@ -1636,6 +1657,8 @@ const PAGES = {
   // The third OBS output: the colour camera keyed by its own depth. A page of its own rather than a
   // mode of the viewer, because it draws a video frame and never the point cloud.
   '/key': 'key.html',
+  // Mobile viewfinder remote controller: gyro orientation, dolly/height pad and lens slider.
+  '/remote': 'remote.html',
 };
 
 let adoptedReady = Promise.resolve();
@@ -2522,6 +2545,7 @@ function startLive() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearTimeout(spawnTimer);
+    performRelay.close();
     // Settled rather than awaited together. A take whose final index fails is still a take the
     // grabber has to stop for, and a rejection escaping this listener is an unhandled one that can
     // end the process before the shutdown grace has asked a stubborn grabber to die, which leaves
@@ -2552,6 +2576,7 @@ async function startReplay() {
     if (stopped) return;
     stopped = true;
     clearTimeout(timer);
+    performRelay.close();
     httpServer.close();
     // A decoder or encoder left running outlives this process, and its scratch outlives both.
     const children = Promise.allSettled([AUDIO.stop(), stopExports()]);
