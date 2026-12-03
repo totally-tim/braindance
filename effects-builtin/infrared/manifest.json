@@ -1,0 +1,113 @@
+{
+  "format": 1,
+  "id": "infrared",
+  "version": "1.0.0",
+  "title": "Infrared",
+  "params": {
+    "amount": {
+      "def": 0,
+      "min": 0,
+      "max": 1,
+      "step": 0.01,
+      "kind": "scalar",
+      "label": "infrared",
+      "panel": {
+        "group": "infrared"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "infrared"
+      },
+      "role": "master"
+    },
+    "contrast": {
+      "def": 1.35,
+      "min": 0.5,
+      "max": 3,
+      "step": 0.05,
+      "kind": "scalar",
+      "label": "contrast",
+      "panel": {
+        "group": "infrared"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "infraredContrast"
+      },
+      "under": "amount"
+    },
+    "falloff": {
+      "def": 1,
+      "min": 0,
+      "max": 2,
+      "step": 0.05,
+      "kind": "scalar",
+      "label": "falloff",
+      "panel": {
+        "group": "infrared"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "infraredFalloff"
+      },
+      "under": "amount"
+    },
+    "glow": {
+      "def": 0.35,
+      "min": 0,
+      "max": 1.5,
+      "step": 0.05,
+      "kind": "scalar",
+      "label": "glow",
+      "panel": {
+        "group": "infrared"
+      },
+      "bind": {
+        "on": "points",
+        "uniform": "infraredGlow"
+      },
+      "under": "amount"
+    }
+  },
+  "panelGroups": [
+    {
+      "key": "infrared",
+      "label": "Infrared",
+      "tab": "look",
+      "lookgroup": true,
+      "collapses": true,
+      "after": "style",
+      "order": 50
+    }
+  ],
+  "varyings": [
+    {
+      "name": "vIrIncidence",
+      "type": "float",
+      "init": "1.0",
+      "order": 310
+    }
+  ],
+  "chunks": [
+    {
+      "stage": "v.decl",
+      "order": 310,
+      "file": "decl.vert.glsl"
+    },
+    {
+      "stage": "v.displace",
+      "order": 310,
+      "file": "incidence.vert.glsl"
+    },
+    {
+      "stage": "f.decl",
+      "order": 410,
+      "file": "decl.frag.glsl"
+    },
+    {
+      "stage": "f.tone",
+      "order": 150,
+      "file": "infrared.frag.glsl"
+    }
+  ]
+}
