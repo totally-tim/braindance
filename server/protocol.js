@@ -10,6 +10,7 @@
 //   TYPE_FRAME         2            one depth grid and at most one JPEG
 //   TYPE_COLOR         3            the colour camera's own picture, in a take recorded with colour on
 //   TYPE_KEY           4            live only - the colour picture's depth, for keying
+//   TYPE_IR            5            optional 512x424 active infrared image, when grabber runs with --ir
 //   MAX_PAYLOAD_BYTES  8388608      a longer declared payload is a desync, not a frame
 //
 // Message: `[u32 magic][u32 type][u32 payloadLen][payload]`, little-endian, one after
@@ -29,6 +30,9 @@
 // own depth at 1920x1080 as a greyscale JPEG, so the four intrinsics are the colour camera's and
 // not the depth camera's. A pixel of 0 is no reading; anything else is `v / 255 * rangeM` metres,
 // which `web/key-stream.js` is the one implementation of at both ends.
+//
+// Type 5 is `[u64 stampMs][jpeg]`, the depth camera's 512x424 active infrared image mapped to
+// 8-bit greyscale and JPEG-compressed. Only emitted when the grabber is started with `--ir`.
 //
 // Unprojection, libfreenect2's pinhole model, metres, right-handed, camera down -z:
 //
@@ -54,6 +58,8 @@ export const TYPE_COLOR = 3;
 // arrives only while a key client is attached - `key on` implies the colour encode, so a type 4
 // never travels without one.
 export const TYPE_KEY = 4;
+// Optional 512x424 active infrared greyscale JPEG, emitted only when grabber runs with `--ir`.
+export const TYPE_IR = 5;
 export const HEADER_BYTES = 12;
 
 // `payloadLen` is a u32 off the wire, so a desynced stream can declare four gigabytes and

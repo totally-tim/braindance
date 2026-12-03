@@ -14,6 +14,8 @@
 //                    [greyscale JPEG of the 1920x1080 depth mapped into the colour frame,
 //                    0 = no reading, level n = n/KEY_DEPTH_LEVELS * rangeM metres]
 //                    Only while the server has asked for it - see `key` below.
+//   type 5 (ir)    : [u64 timestampMs][greyscale JPEG of the 512x424 active infrared image]
+//                    Only when started with `--ir`.
 
 #include <cstdio>
 #include <cstdlib>
@@ -50,6 +52,7 @@ static const uint32_t TYPE_HELLO = 1;
 static const uint32_t TYPE_FRAME = 2;
 static const uint32_t TYPE_COLOR = 3;
 static const uint32_t TYPE_KEY = 4;
+static const uint32_t TYPE_IR = 5;
 
 // The levels a type 4 key carries a reading on: 0 means no reading, so a depth inside the
 // range quantises into 1..255 and reads back as level/255 * rangeM metres. Unavoidably a
@@ -596,6 +599,7 @@ static std::string offered_decoders() {
 int main(int argc, char **argv) {
   int jpegQuality = 80;
   bool wantColor = true;
+  bool wantIr = false;
   // No libfreenect2 build has every processor: the macOS one has OpenCL and no OpenGL, the
   // Pi's V3D has OpenGL and no OpenCL. Asking for one not compiled in is an error rather than
   // a silent fall-through.
@@ -639,6 +643,7 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--no-color") wantColor = false;
+    else if (a == "--ir") wantIr = true;
     else if (a == "--pipeline" && i + 1 < argc) pipelineName = argv[++i];
     else if (a == "--color-decoder" && i + 1 < argc) colorDecoderName = argv[++i];
     else if (a == "--check") checkOnly = true;
@@ -653,7 +658,7 @@ int main(int argc, char **argv) {
     else if (a == "--dump-every" && i + 1 < argc) dumpEvery = std::atoi(dumpEveryRaw = argv[++i]);
     else if (a == "--help") {
       std::fprintf(stderr,
-        "usage: grabber [--pipeline gl|cl|cpu] [--color-decoder NAME] [--no-color] [--check]\n"
+        "usage: grabber [--pipeline gl|cl|cpu] [--color-decoder NAME] [--no-color] [--ir] [--check]\n"
         "               [--quality 1-100] [--log none|error|warning|info|debug]\n"
         "               [--profile] [--min-depth m] [--max-depth m] [--no-low-light]\n"
         "\n"
@@ -934,7 +939,10 @@ int main(int argc, char **argv) {
   // Depth and colour are listened to separately: a single SyncMultiFrameListener releases a
   // frame set only once both streams have delivered, and the colour camera halves to 15fps in
   // dim light while depth stays at 30, so syncing them throws away every other depth frame.
-  libfreenect2::SyncMultiFrameListener depthListener(libfreenect2::Frame::Depth);
+  const unsigned int depthTypes = wantIr
+    ? (unsigned int)(libfreenect2::Frame::Depth | libfreenect2::Frame::Ir)
+    : (unsigned int)libfreenect2::Frame::Depth;
+  libfreenect2::SyncMultiFrameListener depthListener(depthTypes);
   libfreenect2::SyncMultiFrameListener colorListener(libfreenect2::Frame::Color);
   dev->setIrAndDepthFrameListener(&depthListener);
   if (wantColor) dev->setColorFrameListener(&colorListener);
@@ -1031,6 +1039,12 @@ int main(int argc, char **argv) {
   tjhandle jpegCompressor = wantColor ? tjInitCompress() : nullptr;
   unsigned char *jpegBuf = nullptr;
   unsigned long jpegSize = 0;
+
+  tjhandle irCompressor = wantIr ? tjInitCompress() : nullptr;
+  unsigned char *irBuf = nullptr;
+  unsigned long irSize = 0;
+  std::vector<uint8_t> irGrey, irPayload;
+  if (wantIr) irGrey.resize(DEPTH_PIXELS);
 
   // Started with the stream rather than on the first request: a thread parked on a condition
   // variable costs nothing, and starting one on demand puts its startup inside the latency of
@@ -1242,10 +1256,40 @@ int main(int argc, char **argv) {
     if (colorBytes) std::memcpy(p, jpegBuf, colorBytes);
     uint64_t tAssembled = now_us();
 
+    bool haveIr = false;
+    if (wantIr && irCompressor && depthFrames.count(libfreenect2::Frame::Ir)) {
+      libfreenect2::Frame *irFrame = depthFrames[libfreenect2::Frame::Ir];
+      if (irFrame && irFrame->data && irFrame->status == 0
+          && (int)irFrame->width == DW && (int)irFrame->height == DH
+          && irFrame->bytes_per_pixel == 4) {
+        const float *irSrc = (const float *)irFrame->data;
+        for (size_t i = 0; i < DEPTH_PIXELS; i++) {
+          float v = irSrc[i];
+          float s = (v > 0.0f && std::isfinite(v)) ? std::sqrt(std::fmin(v, 65535.0f) / 65535.0f) : 0.0f;
+          int level = (int)(s * 255.0f + 0.5f);
+          irGrey[i] = (uint8_t)(level > 255 ? 255 : level);
+        }
+        haveIr = true;
+      }
+    }
+
     bool ok = write_message(STDOUT_FILENO, TYPE_FRAME, payload.data(), (uint32_t)payload.size(),
                             readCommands);
     uint64_t tWritten = now_us();
     depthListener.release(depthFrames);
+
+    if (ok && wantIr && haveIr) {
+      if (tjCompress2(irCompressor, irGrey.data(), DW, 0, DH, TJPF_GRAY,
+                      &irBuf, &irSize, TJSAMP_GRAY, jpegQuality, TJFLAG_FASTDCT) == 0) {
+        irPayload.resize(8 + (size_t)irSize);
+        std::memcpy(irPayload.data(), &ts, 8);
+        std::memcpy(irPayload.data() + 8, irBuf, (size_t)irSize);
+        ok = write_message(STDOUT_FILENO, TYPE_IR, irPayload.data(), (uint32_t)irPayload.size(),
+                           readCommands);
+      } else {
+        std::fprintf(stderr, "[grabber] ir jpeg encode failed: %s\n", tjGetErrorStr());
+      }
+    }
 
     if (profile) {
       ProfRecord r;
@@ -1307,6 +1351,8 @@ int main(int argc, char **argv) {
                  hdEncoder.keySent() ? (double)hdEncoder.keyEncodeUs() / (double)hdEncoder.keySent() / 1000.0 : 0.0);
   }
 
+  if (irBuf) tjFree(irBuf);
+  if (irCompressor) tjDestroy(irCompressor);
   if (jpegBuf) tjFree(jpegBuf);
   if (jpegCompressor) tjDestroy(jpegCompressor);
   dev->stop();
