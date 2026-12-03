@@ -72,7 +72,10 @@ import { moshSpine } from './mosh-shader.js';
 import { moshFramesBack, moshRefreshes } from './mosh-pass.js';
 import { assembleShaders } from './shader-assembly.js';
 import { createPreviews } from './previews.js';
+import { sourceTimeAt, validateTimeRemap } from './time-remap.js';
+import { createCreativeStudio } from './creative-studio.js';
 
+let creativeStudio = null;
 let audioClip = null;
 let audioPanel = null;
 let audioEditGeneration = 0;
@@ -1707,6 +1710,7 @@ function adoptEffectPackages(packages, programs, held = { project: {}, clips: []
 
   // Asked again, because a gated parameter's own write cannot answer for a term that left.
   for (const table of EFFECT_GATED_TABLES) PASS_OF_TABLE[table].enabled = passNeeded(table);
+  creativeStudio?.onEffectsChanged?.();
 }
 
 adoptEffectPackages(effectPackages, shaderPrograms);
@@ -1940,7 +1944,7 @@ function hideOffTab() {
 }
 
 function setPanelTab(tab) {
-  if (!['record', 'camera', 'framing', 'look', 'region', 'audio'].includes(tab)) return false;
+  if (!['record', 'camera', 'framing', 'look', 'region', 'audio', 'play'].includes(tab)) return false;
   activePanelTab = tab;
   for (const button of panelTabButtons) {
     button.setAttribute('aria-selected', String(button.dataset.panelTab === tab));
@@ -1948,6 +1952,7 @@ function setPanelTab(tab) {
   hideOffTab();
   document.getElementById('panelBody').scrollTop = 0;
   if (tab === 'audio' && audioPanel) { audioPanel.paint(); requestRepaint(); }
+  if (tab === 'play') creativeStudio?.onTabActivated?.();
   return true;
 }
 
@@ -2621,6 +2626,7 @@ async function changeAudio(patch, imported = null) {
   requestRepaint();
   history.commit();
   audioPanel?.paint();
+  creativeStudio?.onAudioChanged?.();
 }
 
 async function importAudio(file) {
@@ -2652,6 +2658,7 @@ function removeAudio() {
   requestRepaint();
   history.commit();
   audioPanel?.paint();
+  creativeStudio?.onAudioChanged?.();
 }
 
 // How near an existing key has to be to count as the same key: half an output frame.
@@ -2797,6 +2804,7 @@ function serialiseProjectBody({ suppressed = null } = {}) {
       length: clip.trim,
       speed: clip.speed,
       sourceStart: clip.sourceStart,
+      ...(clip.timeRemap?.length ? { timeRemap: clip.timeRemap } : {}),
       appliedPreset: clip.appliedPreset,
       // This clip's own look, read off its own tables. Two clips of one project hold two of
       // these and they are allowed to disagree, which is what makes a clip's look its own.
@@ -3082,6 +3090,9 @@ function checkProject(project) {
     }
     const stampWhy = stampRefusal(what, clip.appliedPreset ?? null);
     if (stampWhy) throw new Error(stampWhy);
+    const timeRemap = clip.timeRemap !== undefined && clip.timeRemap !== null
+      ? validateTimeRemap(clip.timeRemap)
+      : null;
 
     const look = checkLookBlock(what, clip, 'clip');
     const shortReadings = missingReadings(clip.params);
@@ -3101,6 +3112,7 @@ function checkProject(project) {
       appliedPreset: clip.appliedPreset ?? null,
       speed: clip.speed,
       sourceStart: clip.sourceStart,
+      timeRemap,
       look,
     });
   }
@@ -3270,6 +3282,7 @@ function applyProject(plan, sources = null) {
     clip.appliedPreset = planned.appliedPreset;
     clip.speed = planned.speed;
     clip.sourceStart = planned.sourceStart;
+    clip.timeRemap = planned.timeRemap ?? null;
   }
   releaseUnusedFrames();
   orderClips();
@@ -3290,6 +3303,7 @@ function applyProject(plan, sources = null) {
   paintGizmo();
   audioClip = plan.audio;
   audioPanel?.paint();
+  creativeStudio?.onAudioChanged?.();
 
   timingChanged();
 }
@@ -4180,6 +4194,8 @@ class Clip {
     this.speed = 1;
     // The in-point: the source second at this clip's head, which a head trim moves.
     this.sourceStart = 0;
+    // Optional piecewise time-remap curve mapping clip-local seconds to source seconds.
+    this.timeRemap = null;
     // Project seconds, and where the composite puts this clip.
     this.start = 0;
     // Project seconds this clip runs for, or null to run for everything its footage affords. A
@@ -4216,7 +4232,7 @@ class Clip {
 
   /** The source frame at or before a project position, as the lower half of a bracketing pair. */
   sourceFrameAt(programSec) {
-    return this.source.bracket(clipSourceSecAt(this, programSec - this.start));
+    return this.source.bracket(clipSourceTime(this, programSec - this.start));
   }
 
   /** Where a source frame lands in project seconds, which is `sourceFrameAt` run backwards. */
@@ -4481,6 +4497,12 @@ function noteViewportFrame() {
   }
 }
 
+// One source-time door: uses `sourceTimeAt` when a clip carries a time-remap curve,
+// otherwise the linear `clipSourceSecAt` path verbatim.
+function clipSourceTime(clip, localSec) {
+  return clip?.timeRemap?.length ? sourceTimeAt(clip, localSec) : clipSourceSecAt(clip, localSec);
+}
+
 // One image at one program position. Both transports drive exactly this call.
 function renderProgramFrame(t) {
   previews?.hide();
@@ -4494,6 +4516,7 @@ function renderProgramFrame(t) {
     // Every track, look and camera alike, through the registry rather than onto the uniforms.
     evaluateTracks(t);
     applyAudio(t);
+    creativeStudio?.beforeFrame?.(t, { exporting, programOut: PROGRAM_OUT });
 
     for (const clip of clips) {
       const showing = clipShowingAt(clip, t);
@@ -4510,7 +4533,12 @@ function renderProgramFrame(t) {
 
       // The one place program time becomes source time, through the clip's own zero.
       const local = t - clip.start;
-      const frame = clip.source.at(clipSourceSecAt(clip, local));
+      const srcSec = clipSourceTime(clip, local);
+      if (clip.timeRemap?.length && !clip.source.streaming
+        && clip.source.bracket(srcSec) + 1 < clip.source.applied) {
+        clip.source.seekTo(clip.source.bracket(srcSec));
+      }
+      const frame = clip.source.at(srcSec);
       for (const step of frame.steps) {
         step.makeCurrent();
         advanceSurfaceState(step.gapSec);
@@ -4535,6 +4563,7 @@ function renderProgramFrame(t) {
     // Put back, so everything outside a render reads the selected clip rather than whichever one
     // the loop above happened to end on.
     selectCloud(selectedClip.cloud);
+    creativeStudio?.afterClipStep?.(t, { exporting, programOut: PROGRAM_OUT });
     // The post chain is the project's rather than any clip's, so it reads project time.
     grade.uniforms.time.value = t;
     mosh.uniforms.time.value = t;
@@ -4566,8 +4595,12 @@ function renderProgramFrame(t) {
     const timing = statsVisible;
     const timerGl = timing ? renderer.getContext() : null;
     if (timing) gpuTimer.begin(timerGl);
+    if (creativeStudio?.renderStereoIfActive(viewCamera)) {
+      // Stereo renderer drew both eyes directly.
+    } else {
     if (postEnabled()) composer.render(dt);
     else renderer.render(scene, viewCamera);
+    }
     renderGizmo();
     if (timing) gpuTimer.end(timerGl);
 
@@ -4580,6 +4613,7 @@ function renderProgramFrame(t) {
       frameSink.hits++;
     }
   } finally {
+    creativeStudio?.afterFrame?.(t);
     if (selectedClip) selectCloud(selectedClip.cloud);
     evaluating = false;
   }
@@ -4648,6 +4682,7 @@ let lastCloudDrawAt = 0;
 function liveLoop() {
   const now = performance.now();
   const t = liveTransport.positionAt(now);
+  creativeStudio?.tick?.();
   advanceNavigation(t);
   if (cloudDrawHz > 0 && now - lastCloudDrawAt < 1000 / cloudDrawHz) {
     if (chromeOn) drawChrome();
@@ -5225,12 +5260,27 @@ class TimelineTransport {
           break;
         }
       }
+      let spanFrom = clip.sourceFrameAt(first);
+      let spanTo = clip.sourceFrameAt(last) + 1;
+      if (clip.timeRemap?.length) {
+        let loF = spanFrom;
+        let hiF = spanFrom;
+        for (let k = lo; k <= hi; k++) {
+          const t = k / fps;
+          if (clipShowingAt(clip, t) === 'off') continue;
+          const f = clip.sourceFrameAt(t);
+          if (f < loF) loF = f;
+          if (f > hiF) hiF = f;
+        }
+        spanFrom = loF;
+        spanTo = hiF + 1;
+      }
       spans.push({
         clip,
         take: clip.source.take ?? clip.source,
         source: clip.source,
-        from: clip.sourceFrameAt(first),
-        to: clip.sourceFrameAt(last) + 1,
+        from: spanFrom,
+        to: spanTo,
       });
     }
     return spans;
@@ -5531,6 +5581,11 @@ class TimelineTransport {
       }
       // A span that runs backwards is unwalkable, and the residency test cannot tell.
       if (want < clip.source.applied) {
+        if (clip.timeRemap?.length) {
+          if (!clip.source.resident(want - 1, want)) return false;
+          clip.source.seekTo(want - 1);
+          continue;
+        }
         throw new Error(
           `playback at ${t.toFixed(3)}s wants source frame ${want} of clip ${clip.id} while the `
           + `accumulators have consumed ${clip.source.applied}: the clip runs backwards here`,
@@ -8039,7 +8094,7 @@ const openTakeHash = () => selectedClip.take?.hash ?? null;
  */
 const programSecOfSource = (sourceSec) => selectedClip.start
   + clipProgramSecAt(selectedClip, sourceSec);
-const sourceSecOfProgram = (programSec) => clipSourceSecAt(
+const sourceSecOfProgram = (programSec) => clipSourceTime(
   selectedClip, programSec - selectedClip.start,
 );
 const markSourceSecOfProgram = (programSec) => Math.max(
@@ -8871,6 +8926,7 @@ async function refreshPresets() {
       paintPicker(picker);
     }
   }
+  creativeStudio?.onPresetsChanged?.();
   return list;
 }
 
@@ -11656,6 +11712,7 @@ function paintTimelapseOutput() {
 }
 
 function paintRecord(storage) {
+  creativeStudio?.onRecordState?.(recordState);
   if (!ui.recGo) return;
   const rec = recordState.recording;
   const active = rec || Boolean(recordState.armed);
@@ -11978,7 +12035,7 @@ async function finishEditor() {
   // The take's first accurate frame. A repaint, because the playhead may have moved by now.
   await timeline.repaintHere();
   // With the playhead parked `tick` returns at once, so this is what continues a drag.
-  if (!PREVIEW_RENDERER) renderer.setAnimationLoop(() => { previews?.tick(); timeline.tick(); pumpParkedDraft(); });
+  if (!PREVIEW_RENDERER) renderer.setAnimationLoop(() => { previews?.tick(); timeline.tick(); pumpParkedDraft(); creativeStudio?.tick?.(); });
   takeOpened = true;
   if (!PREVIEW_RENDERER && !previews) setupPreviews();
 }
@@ -12167,8 +12224,209 @@ if (PREVIEW_RENDERER && !REQUESTED_TAKE && !REQUESTED_PROJECT && !REQUESTED_NEW)
   });
 }
 
+// Mount Creative Studio coordinator outside headless preview renderers and program-out.
+if (!PREVIEW_RENDERER && !PROGRAM_OUT) {
+  creativeStudio = createCreativeStudio({
+    editing: EDITING,
+    renderer,
+    scene,
+    freeCamera,
+    worldUp: WORLD_UP,
+    getControls: () => controls,
+    getOrbitTarget: () => controls.target.toArray(),
+    getCameraPose: () => cameraPose(freeCamera),
+    getCameraKeys: () => cameraKeys().map((k) => ({
+      t: k.t,
+      value: {
+        position: [...k.value.position],
+        quaternion: [...k.value.quaternion],
+        ...(k.value.fov === undefined ? {} : { fov: k.value.fov }),
+      },
+      easeOut: copyHandle(k.easeOut),
+      easeIn: copyHandle(k.easeIn),
+    })),
+    commitCameraKeys: (keys) => {
+      if (refuseEdit('updating camera keys')) return;
+      const track = trackFor('camera');
+      track.keys = keys.map((k) => ({
+        t: k.t,
+        value: params.normalise('camera', k.value),
+        easeOut: copyHandle(k.easeOut ?? EASE_OUT_LINEAR),
+        easeIn: copyHandle(k.easeIn ?? EASE_IN_LINEAR),
+      }));
+      timingChanged();
+      requestRepaint();
+      history.commit();
+    },
+    getParamSpecs: () => PARAMS,
+    getParam: (name) => (Object.hasOwn(PARAMS, name) ? params.get(name) : undefined),
+    getLookValues: () => params.values(presetValueNames()),
+    setParam: (name, value, { commit = false } = {}) => {
+      if (!Object.hasOwn(PARAMS, name)) return;
+      params.set(name, value);
+      requestRepaint();
+      if (commit) history.commit();
+    },
+    applyParamOverride: (name, value, clipId = null) => {
+      if (!Object.hasOwn(PARAMS, name)) return;
+      const spec = PARAMS[name];
+      const clamped = params.normalise(name, value);
+      const clip = clipId ? clips.find((c) => c.id === clipId) : null;
+      if (clip) withClip(clip, () => spec.apply(clamped));
+      else spec.apply(clamped);
+    },
+    restoreParam: (name) => {
+      if (!Object.hasOwn(PARAMS, name)) return;
+      PARAMS[name].apply(params.get(name));
+    },
+    applyLookValues: (values, { commit = false } = {}) => {
+      if (!values || typeof values !== 'object') return;
+      const target = EDITING ? (selectedClipRow() ?? selectedClip) : selectedClip;
+      const projectValues = {};
+      const clipValues = {};
+      for (const [name, value] of Object.entries(values)) {
+        if (!Object.hasOwn(PARAMS, name)) continue;
+        (PARAMS[name].scope === 'clip' ? clipValues : projectValues)[name] = value;
+      }
+      if (Object.keys(projectValues).length) params.apply(projectValues);
+      if (target && Object.keys(clipValues).length) withClip(target, () => params.apply(clipValues));
+      requestRepaint();
+      if (commit) history.commit();
+    },
+    keyLookValues: (values) => {
+      if (!EDITING || !values || typeof values !== 'object') return;
+      if (refuseEdit('keyframing morphed look')) return;
+      const target = selectedClipRow() ?? selectedClip;
+      for (const [name, value] of Object.entries(values)) {
+        if (!Object.hasOwn(PARAMS, name)) continue;
+        const spec = PARAMS[name];
+        if (spec.tag !== 'look') continue;
+        const write = () => {
+          const applied = params.set(name, value);
+          trackFor(name).setKey(keyPlayhead(name), applied, keyTolerance());
+        };
+        if (spec.scope === 'clip' && target) withClip(target, write);
+        else write();
+      }
+      timingChanged();
+      requestRepaint();
+      history.commit();
+    },
+    applyPresetByName: async (name) => {
+      try {
+        const res = await fetch(`/presets/${encodeURIComponent(name)}`);
+        if (!res.ok) return;
+        const doc = await res.json();
+        applyStoredPreset(doc);
+      } catch (err) {
+        say(err.message);
+      }
+    },
+    getSelectedClip: () => (EDITING ? (selectedClipRow() ?? selectedClip) : selectedClip),
+    commitClipTimeRemap: (clip, keys) => {
+      if (!clip || refuseEdit('updating clip time remap')) return;
+      clip.timeRemap = keys;
+      if (!clip.source.streaming) clip.source.rewind();
+      timingChanged();
+      requestRepaint();
+      history.commit();
+    },
+    getProgramSec: () => (EDITING ? (timeline?.programSec ?? 0) : liveTransport.positionAt(performance.now())),
+    isPlaying: () => (EDITING ? Boolean(timeline?.playing) : true),
+    togglePlay: () => { if (EDITING) ui.play?.click(); },
+    triggerMark: () => { if (EDITING) ui.mark?.click(); else ui.recMark?.click(); },
+    toggleRecord: () => { if (!EDITING) ui.recGo?.click(); },
+    getAudioClip: () => audioClip,
+    closeMenus: () => closeApplicationMenus(),
+    onEffectsHotload: async () => {
+      refusedEffectSignature = null;
+      await pollEffects();
+    },
+    getCurrentFrameData: () => {
+      const clip = selectedClip;
+      if (!clip?.cloud) return null;
+      const tex = clip.cloud.textures;
+      const u = clip.cloud.points.uniforms;
+      return {
+        depth: tex.depthCurr?.image?.data ?? null,
+        depthPrev: tex.depthPrev?.image?.data ?? null,
+        colorImage: tex.colorCurr?.image ?? null,
+        intrinsics: {
+          fx: u.focal.value.x,
+          fy: u.focal.value.y,
+          cx: u.center.value.x,
+          cy: u.center.value.y,
+        },
+        bufferHeight: u.bufferHeight.value,
+        pointCeiling: u.pointCeiling.value,
+        lensReference: u.lensReference.value,
+        pointSize: u.pointSize.value,
+        framing: {
+          crop: Boolean(params.get('crop')),
+          nearClip: params.get('nearClip'),
+          farClip: params.get('farClip'),
+          cropL: params.get('cropL'),
+          cropR: params.get('cropR'),
+          cropB: params.get('cropB'),
+          cropT: params.get('cropT'),
+        },
+        tilt: params.get('tilt'),
+        roll: params.get('roll'),
+        levelQuaternion: clip.cloud.points.level.quaternion.toArray(),
+        position: clip.transform.position.toArray(),
+        rotation: clip.transform.quaternion.toArray(),
+        regionCentre: [u.regionCentre.value.x, u.regionCentre.value.y, u.regionCentre.value.z],
+        regionBox: {
+          cx: u.regionCentre.value.x,
+          cy: u.regionCentre.value.y,
+          cz: u.regionCentre.value.z,
+          hx: u.regionHalf.value.x,
+          hy: u.regionHalf.value.y,
+          hz: u.regionHalf.value.z,
+        },
+        displacement: {
+          lattice: u.lattice?.value ?? 0,
+          latticeCell: u.latticeCell?.value ?? 0.05,
+          noise: u.noise?.value ?? 0,
+          noiseScale: u.noiseScale?.value ?? 3,
+          noiseSpeed: u.noiseSpeed?.value ?? 0.7,
+          regionNoise: u.regionNoise?.value ?? 0,
+          ripple: u.ripple?.value ?? 0,
+          rippleFreq: u.rippleFreq?.value ?? 4,
+          rippleSpeed: u.rippleSpeed?.value ?? 1,
+          regionPush: u.regionPush?.value ?? 0,
+          regionCentre: [u.regionCentre.value.x, u.regionCentre.value.y, u.regionCentre.value.z],
+          regionHalf: [u.regionHalf.value.x, u.regionHalf.value.y, u.regionHalf.value.z],
+          regionRound: u.regionRound?.value ?? 0.5,
+          regionSoft: u.regionSoft?.value ?? 0.2,
+          time: u.time?.value ?? 0,
+        },
+        dtSec: 1 / (timeline?.outputFps ?? 30),
+      };
+    },
+    getPostcardFrames: (maxFrames = 24) => {
+      const take = selectedClip?.source?.take;
+      if (!take?.cache || take.cache.size === 0) return [];
+      const keys = [...take.cache.keys()].sort((a, b) => a - b);
+      const step = Math.max(1, Math.ceil(keys.length / Math.max(1, maxFrames)));
+      const out = [];
+      for (let i = 0; i < keys.length && out.length < maxFrames; i += step) {
+        const k = keys[i];
+        const entry = take.cache.get(k);
+        if (entry?.depth) {
+          out.push({ t: take.times?.[k] ?? out.length / 15, depth: entry.depth, bitmap: entry.bitmap ?? null });
+        }
+      }
+      return out;
+    },
+    say,
+    requestRepaint,
+  });
+}
+
 // Handles for profiling and for poking at the scene from the console.
 globalThis.__kinect = {
+  studio: creativeStudio,
   previews: {
     state: () => previews?.inspect() ?? null,
     render: () => previews?.renderRange(),
