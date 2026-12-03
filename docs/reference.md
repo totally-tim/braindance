@@ -662,12 +662,14 @@ controls. The Region tab draws in the order the shader takes them: `Region (metr
 | `glyph` | Effects | `amount` `tone` `hash` `rain` | Draws each lattice cell as a character out of a table of sixty-four 8x8 bitmasks. |
 | `grain` | Effects | `amount` | Film grain over the finished frame. |
 | `halation` | Effects | `amount` `radius` `threshold` `tint` | The warm ring film puts around a highlight, gathered on brightness alone, so the ring is red-orange whatever colour went in. |
+| `infrared` | Effects | `amount` `contrast` `falloff` `glow` | Active 850nm infrared shading with inverse-square falloff, surface incidence and high-contrast silver tone. |
 | `lattice` | Region | `amount` | Quantises every axis to `cell m` in the levelled frame, so surfaces break into steps. |
 | `mask` | Region | `amount` | Reads the region box as a mask. |
 | `noise` | Region | `amount` `scale` `speed` `region` | Turbulence: displaces points with a noise field, and `scramble` reads the region box. |
 | `push` | Region | `amount` | Swells the volume out along the region box's radius. |
 | `rain` | Effects | `amount` `speed` `span` `trail` | A falling counter keyed on world height and program time, brightening what a drop head passes. |
 | `raster` | Effects | `amount` `angle` `pitch` `hard` | Scanlines, turnable to a vertical grille, with `hardness` squaring the wave. |
+| `relight` | Effects | `amount` `azimuth` `elevation` `hue` `specular` `ambient` `flashlight` | Relights the cloud from neighbouring depth-grid normals with a directional light or camera-mounted flashlight. |
 | `rgbsplit` | Effects | `amount` | Separates the channels across the frame. |
 | `ripple` | Region | `amount` `freq` `speed` | A wave travelling out along the region radius, advancing in eighths of a cycle. |
 | `stock` | Effects | `amount` `balance` `split` `latitude` | The emulsion's own colour, keyed on exposure and built to leave luminance alone. |
@@ -1000,6 +1002,8 @@ hash, `sha256:` and 64 hex digits, percent-encoded; `:id` is its name.
 | `/jobs/:id/heartbeat` | POST | Says the claim is still rendering, and answers with the job, so a cancel request reaches the worker. |
 | `/jobs/:id/cancel` | POST | Cancels a queued job, or asks a running one to stop. |
 | `/jobs/:id/requeue` | POST | Puts a job back on the queue, still pinned. |
+| `/perform/pose` | GET, POST | Reads and updates the latest remote camera pose and command. |
+| `/perform/pose/events` | GET | Server-Sent Events stream of remote camera pose updates. |
 
 Every read route strips a job's `lease`, because the lease is the capability `finish` demands.
 
