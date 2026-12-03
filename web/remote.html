@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>Braindance · Remote camera</title>
+<link rel="icon" href="data:," />
+<style>
+  :root {
+    --bg: #05070a;
+    --paper: #0d1014;
+    --paper-2: #151920;
+    --ink: #e8ecf1;
+    --dim: #7d8794;
+    --line: rgba(255, 255, 255, 0.14);
+    --accent: #5ad1c4;
+    --red: #cc3333;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--ink);
+    font: 13px/1.4 "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .shell {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  header {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 14px;
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
+  }
+  header h1 {
+    margin: 0;
+    font-size: 13px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  #conn {
+    color: var(--dim);
+    font-size: 11px;
+  }
+  #conn[data-state="live"] { color: var(--accent); }
+  #conn[data-state="error"] { color: var(--red); }
+  button {
+    border: 1px solid var(--line);
+    background: var(--paper-2);
+    color: var(--ink);
+    font: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  button[aria-pressed="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #04231f;
+  }
+  button.rec[aria-pressed="true"] {
+    background: var(--red);
+    border-color: var(--red);
+    color: #ffffff;
+  }
+  .mini-btn {
+    padding: 6px 10px;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+  #pad {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    touch-action: none;
+    background:
+      linear-gradient(to right, transparent 33.2%, rgba(255,255,255,0.06) 33.3%, transparent 33.4%, transparent 66.5%, rgba(255,255,255,0.06) 66.6%, transparent 66.7%),
+      linear-gradient(to bottom, transparent 33.2%, rgba(255,255,255,0.06) 33.3%, transparent 33.4%, transparent 66.5%, rgba(255,255,255,0.06) 66.6%, transparent 66.7%),
+      var(--bg);
+  }
+  .crosshair {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 28px;
+    height: 28px;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+  }
+  .crosshair::before, .crosshair::after {
+    content: "";
+    position: absolute;
+    background: rgba(90, 209, 196, 0.55);
+  }
+  .crosshair::before { left: 13px; top: 0; width: 2px; height: 28px; }
+  .crosshair::after { top: 13px; left: 0; height: 2px; width: 28px; }
+  .telemetry {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    top: 10px;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--dim);
+    pointer-events: none;
+  }
+  .telemetry strong { color: var(--ink); font-weight: 500; }
+  .lens-bar {
+    flex: none;
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    background: var(--paper);
+    border-top: 1px solid var(--line);
+  }
+  .lens-bar label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--dim);
+  }
+  .lens-bar input[type="range"] {
+    width: 100%;
+    accent-color: var(--accent);
+  }
+  .lens-bar output {
+    min-width: 54px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .controls {
+    flex: none;
+    display: grid;
+    grid-template-columns: 1.4fr 1fr 1fr;
+    gap: 8px;
+    padding: 10px 14px 14px;
+    background: var(--paper);
+    border-top: 1px solid var(--line);
+  }
+  .controls button {
+    min-height: 58px;
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+  }
+</style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <h1>Remote</h1>
+      <div class="head-actions">
+        <span id="conn" data-state="idle">Idle</span>
+        <button id="gyroBtn" class="mini-btn" type="button" aria-pressed="false">Enable Gyro</button>
+        <button id="zeroBtn" class="mini-btn" type="button">Zero</button>
+      </div>
+    </header>
+
+    <div id="pad" role="application" aria-label="Dolly and height pad">
+      <div class="telemetry">
+        <span>YPR <strong id="tOrient">0 / 0 / 0</strong></span>
+        <span>DOLLY <strong id="tDolly">0.00m</strong></span>
+        <span>HEIGHT <strong id="tHeight">0.00m</strong></span>
+      </div>
+      <div class="crosshair"></div>
+    </div>
+
+    <div class="lens-bar">
+      <label for="lensSlider">Lens</label>
+      <input id="lensSlider" type="range" min="14" max="135" step="1" value="35" />
+      <output id="lensOut">35 mm</output>
+    </div>
+
+    <div class="controls">
+      <button id="recBtn" class="rec" type="button" aria-pressed="false">Record Pass</button>
+      <button id="playBtn" type="button" aria-pressed="false">Play</button>
+      <button id="markBtn" type="button">Mark</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const HALF_DIAGONAL_MM = Math.hypot(36, 24) / 2;
+      const ASPECT = 16 / 9;
+      const focalToFov = (mm) => {
+        const halfH = HALF_DIAGONAL_MM / Math.sqrt(ASPECT * ASPECT + 1);
+        return (2 * Math.atan(halfH / mm) * 180) / Math.PI;
+      };
+      const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+      const connEl = document.getElementById('conn');
+      const gyroBtn = document.getElementById('gyroBtn');
+      const zeroBtn = document.getElementById('zeroBtn');
+      const padEl = document.getElementById('pad');
+      const tOrient = document.getElementById('tOrient');
+      const tDolly = document.getElementById('tDolly');
+      const tHeight = document.getElementById('tHeight');
+      const lensSlider = document.getElementById('lensSlider');
+      const lensOut = document.getElementById('lensOut');
+      const recBtn = document.getElementById('recBtn');
+      const playBtn = document.getElementById('playBtn');
+      const markBtn = document.getElementById('markBtn');
+
+      const clientId = 'remote-' + Math.random().toString(36).slice(2, 10);
+      const state = {
+        alpha: 0,
+        beta: 90,
+        gamma: 0,
+        zeroAlpha: null,
+        gyroActive: false,
+        dolly: 0,
+        vertical: 0,
+        focalMm: 35,
+        recording: false,
+        playing: false,
+        dirty: true,
+      };
+
+      let inFlight = false;
+      let lastSendAt = 0;
+
+      const screenAngle = () => {
+        if (screen.orientation && Number.isFinite(screen.orientation.angle)) return screen.orientation.angle;
+        return typeof window.orientation === 'number' ? window.orientation : 0;
+      };
+
+      const paintTelemetry = () => {
+        const a = state.zeroAlpha === null ? state.alpha : state.alpha - state.zeroAlpha;
+        tOrient.textContent = `${Math.round(a)} / ${Math.round(state.beta)} / ${Math.round(state.gamma)}`;
+        tDolly.textContent = `${state.dolly.toFixed(2)}m`;
+        tHeight.textContent = `${state.vertical.toFixed(2)}m`;
+        lensOut.textContent = `${Math.round(state.focalMm)} mm`;
+        lensSlider.value = String(Math.round(state.focalMm));
+      };
+
+      const buildPayload = (command) => {
+        const alpha = state.zeroAlpha === null ? state.alpha : state.alpha - state.zeroAlpha;
+        const payload = {
+          clientId,
+          euler: {
+            alpha,
+            beta: state.beta,
+            gamma: state.gamma,
+            screen: screenAngle(),
+          },
+          dolly: Number(state.dolly.toFixed(4)),
+          vertical: Number(state.vertical.toFixed(4)),
+          focalMm: Number(state.focalMm.toFixed(2)),
+          fov: Number(focalToFov(state.focalMm).toFixed(3)),
+        };
+        if (command) payload.command = command;
+        return payload;
+      };
+
+      const sendPose = async (command = null) => {
+        if (inFlight && !command) return;
+        inFlight = true;
+        try {
+          const res = await fetch('/perform/pose', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(buildPayload(command)),
+          });
+          if (res.ok) {
+            connEl.textContent = 'Live';
+            connEl.dataset.state = 'live';
+          } else {
+            connEl.textContent = `HTTP ${res.status}`;
+            connEl.dataset.state = 'error';
+          }
+        } catch {
+          connEl.textContent = 'Offline';
+          connEl.dataset.state = 'error';
+        } finally {
+          inFlight = false;
+        }
+      };
+
+      const onOrientation = (ev) => {
+        if (ev.alpha === null && ev.beta === null && ev.gamma === null) return;
+        state.alpha = Number.isFinite(ev.alpha) ? ev.alpha : 0;
+        state.beta = Number.isFinite(ev.beta) ? ev.beta : 90;
+        state.gamma = Number.isFinite(ev.gamma) ? ev.gamma : 0;
+        if (state.zeroAlpha === null) state.zeroAlpha = state.alpha;
+        state.dirty = true;
+        paintTelemetry();
+      };
+
+      const enableGyro = async () => {
+        if (state.gyroActive) return;
+        if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+          try {
+            const verdict = await DeviceOrientationEvent.requestPermission();
+            if (verdict !== 'granted') {
+              connEl.textContent = 'Gyro denied';
+              connEl.dataset.state = 'error';
+              return;
+            }
+          } catch {
+            connEl.textContent = 'Gyro error';
+            connEl.dataset.state = 'error';
+            return;
+          }
+        }
+        window.addEventListener('deviceorientation', onOrientation, true);
+        state.gyroActive = true;
+        gyroBtn.setAttribute('aria-pressed', 'true');
+        gyroBtn.textContent = 'Gyro On';
+      };
+
+      gyroBtn.addEventListener('click', enableGyro);
+      zeroBtn.addEventListener('click', () => {
+        state.zeroAlpha = state.alpha;
+        state.dolly = 0;
+        state.vertical = 0;
+        state.dirty = true;
+        paintTelemetry();
+        sendPose('reset');
+      });
+
+      const pointers = new Map();
+      let lastPinchDist = null;
+      let lastSingle = null;
+
+      padEl.addEventListener('pointerdown', (ev) => {
+        padEl.setPointerCapture(ev.pointerId);
+        pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+        if (pointers.size === 1) {
+          lastSingle = { x: ev.clientX, y: ev.clientY };
+          lastPinchDist = null;
+        } else if (pointers.size === 2) {
+          const [a, b] = [...pointers.values()];
+          lastPinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+          lastSingle = null;
+        }
+      });
+
+      padEl.addEventListener('pointermove', (ev) => {
+        if (!pointers.has(ev.pointerId)) return;
+        pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+        if (pointers.size === 1 && lastSingle) {
+          const dx = ev.clientX - lastSingle.x;
+          const dy = ev.clientY - lastSingle.y;
+          lastSingle = { x: ev.clientX, y: ev.clientY };
+          const scale = 3.0 / Math.max(200, Math.min(padEl.clientWidth, padEl.clientHeight));
+          state.dolly = clamp(state.dolly + dx * scale, -12, 12);
+          state.vertical = clamp(state.vertical - dy * scale, -6, 6);
+          state.dirty = true;
+          paintTelemetry();
+        } else if (pointers.size === 2) {
+          const [a, b] = [...pointers.values()];
+          const dist = Math.hypot(a.x - b.x, a.y - b.y);
+          if (lastPinchDist && dist > 1) {
+            state.focalMm = clamp(state.focalMm * (dist / lastPinchDist), 14, 135);
+            state.dirty = true;
+            paintTelemetry();
+          }
+          lastPinchDist = dist;
+        }
+      });
+
+      const endPointer = (ev) => {
+        pointers.delete(ev.pointerId);
+        if (pointers.size === 1) {
+          const only = [...pointers.values()][0];
+          lastSingle = { x: only.x, y: only.y };
+          lastPinchDist = null;
+        } else if (pointers.size === 0) {
+          lastSingle = null;
+          lastPinchDist = null;
+        }
+      };
+      padEl.addEventListener('pointerup', endPointer);
+      padEl.addEventListener('pointercancel', endPointer);
+
+      lensSlider.addEventListener('input', () => {
+        state.focalMm = clamp(Number(lensSlider.value), 14, 135);
+        state.dirty = true;
+        paintTelemetry();
+      });
+
+      recBtn.addEventListener('click', () => {
+        state.recording = !state.recording;
+        recBtn.setAttribute('aria-pressed', String(state.recording));
+        recBtn.textContent = state.recording ? 'Stop Pass' : 'Record Pass';
+        sendPose('record');
+      });
+
+      playBtn.addEventListener('click', () => {
+        state.playing = !state.playing;
+        playBtn.setAttribute('aria-pressed', String(state.playing));
+        playBtn.textContent = state.playing ? 'Pause' : 'Play';
+        sendPose('play');
+      });
+
+      markBtn.addEventListener('click', () => {
+        sendPose('mark');
+      });
+
+      const pump = (now) => {
+        if (state.dirty && now - lastSendAt >= 33) {
+          state.dirty = false;
+          lastSendAt = now;
+          sendPose();
+        }
+        requestAnimationFrame(pump);
+      };
+
+      paintTelemetry();
+      requestAnimationFrame(pump);
+    })();
+  </script>
+</body>
+</html>
