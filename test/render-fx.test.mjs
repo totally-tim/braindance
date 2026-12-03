@@ -62,22 +62,18 @@ test('relight and infrared packages pass effect-door and assemble with zero-draw
   const built = assembleShaders(SPINES, packages);
   const { vertexShader: vert, fragmentShader: frag } = built.cloud;
 
-  // Relight varyings, normal computation, helper, and zero-draw guard.
-  assert.ok(vert.includes('out vec3 vRelightNormal;'));
-  assert.ok(vert.includes('out vec3 vRelightPos;'));
-  assert.ok(vert.includes('vRelightNormal = vec3(0.0, 0.0, 1.0);'));
+  // Relight packed diffuse+specular varying, vertex 3D normal lighting, helper, and zero-draw guard.
+  assert.ok(vert.includes('out vec2 vRelight;'));
+  assert.ok(vert.includes('vRelight = vec2(0.0);'));
   assert.ok(vert.includes('if (relight > 0.0) {'));
-  assert.ok(frag.includes('in vec3 vRelightNormal;'));
+  assert.ok(frag.includes('in vec2 vRelight;'));
   assert.ok(frag.includes('vec3 relightTint(float hueRad)'));
   assert.ok(frag.includes('if (relight > 0.0) {'));
   assert.ok(frag.indexOf('vec3 relightTint(float hueRad)') < frag.indexOf('void main() {'));
 
-  // Infrared varying, incidence computation, and zero-draw guard.
-  assert.ok(vert.includes('out float vIrIncidence;'));
-  assert.ok(vert.includes('vIrIncidence = 1.0;'));
-  assert.ok(vert.includes('if (infrared > 0.0) {'));
-  assert.ok(frag.includes('in float vIrIncidence;'));
+  // Infrared fragment tone pass and zero-draw guard.
   assert.ok(frag.includes('if (infrared > 0.0) {'));
+  assert.ok(frag.includes('irIncidence'));
 
   // Registry conversion preserves transforms, inert masters, and dependent hierarchy.
   const table = tableFromPackages([relight, infrared], []);

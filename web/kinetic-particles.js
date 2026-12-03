@@ -105,7 +105,7 @@ export function createKineticParticles(scene, config = {}) {
 
   const material = new THREE.PointsMaterial({
     size: KINETIC_DEFAULTS.size,
-    sizeAttenuation: true,
+    sizeAttenuation: false,
     vertexColors: true,
     transparent: true,
     opacity: 0.9,

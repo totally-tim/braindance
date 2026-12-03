@@ -1,1 +1,1 @@
-uniform float relight;
+uniform float relight, relightAzimuth, relightElevation, relightSpecular, relightFlashlight;

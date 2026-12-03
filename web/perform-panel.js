@@ -15,6 +15,7 @@ const PERFORM_CSS = `
 .perform-status[data-state="error"] { color: var(--warn, #f0b04a); }
 .perform-row { display: flex; align-items: center; gap: 6px; }
 .perform-row > * { min-width: 0; }
+.perform-panel select[data-role="trigger-mode"] { flex: 0 0 auto; }
 .perform-panel button, .perform-panel select, .perform-panel input[type="text"] {
   border: 1px solid var(--line, rgba(255, 255, 255, 0.14));
   background: var(--paper-2, #151920);

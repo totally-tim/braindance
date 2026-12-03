@@ -80,25 +80,7 @@
       "order": 50
     }
   ],
-  "varyings": [
-    {
-      "name": "vIrIncidence",
-      "type": "float",
-      "init": "1.0",
-      "order": 310
-    }
-  ],
   "chunks": [
-    {
-      "stage": "v.decl",
-      "order": 310,
-      "file": "decl.vert.glsl"
-    },
-    {
-      "stage": "v.displace",
-      "order": 310,
-      "file": "incidence.vert.glsl"
-    },
     {
       "stage": "f.decl",
       "order": 410,
@@ -106,7 +88,7 @@
     },
     {
       "stage": "f.tone",
-      "order": 150,
+      "order": 360,
       "file": "infrared.frag.glsl"
     }
   ]

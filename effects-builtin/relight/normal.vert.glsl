@@ -10,10 +10,10 @@
       ivec2 rlPxU = clamp(px + ivec2(0, -1), ivec2(0), rlMaxPx);
       ivec2 rlPxD = clamp(px + ivec2(0, 1), ivec2(0), rlMaxPx);
 
-      float rlL = depthAt(depthCurr, rlPxL);
-      float rlR = depthAt(depthCurr, rlPxR);
-      float rlU = depthAt(depthCurr, rlPxU);
-      float rlD = depthAt(depthCurr, rlPxD);
+      float rlL = float(texelFetch(depthCurr, rlPxL, 0).r);
+      float rlR = float(texelFetch(depthCurr, rlPxR, 0).r);
+      float rlU = float(texelFetch(depthCurr, rlPxU, 0).r);
+      float rlD = float(texelFetch(depthCurr, rlPxD, 0).r);
 
       bool rlOkL = rlPxL.x != px.x && rlL > 0.0 && abs(rlL - rlMm0) < rlGap;
       bool rlOkR = rlPxR.x != px.x && rlR > 0.0 && abs(rlR - rlMm0) < rlGap;
@@ -23,26 +23,42 @@
       vec3 rlTx = vec3(0.0);
       bool rlHasX = false;
       if (rlOkL && rlOkR) {
-        rlTx = unproject(vec2(rlPxR), rlR * 0.001) - unproject(vec2(rlPxL), rlL * 0.001);
+        float rlZR = rlR * 0.001;
+        float rlZL = rlL * 0.001;
+        vec3 rlPR = vec3(-(float(rlPxR.x) + 0.5 - center.x) / focal.x * rlZR, -(float(rlPxR.y) + 0.5 - center.y) / focal.y * rlZR, -rlZR);
+        vec3 rlPL = vec3(-(float(rlPxL.x) + 0.5 - center.x) / focal.x * rlZL, -(float(rlPxL.y) + 0.5 - center.y) / focal.y * rlZL, -rlZL);
+        rlTx = rlPR - rlPL;
         rlHasX = true;
       } else if (rlOkR) {
-        rlTx = unproject(vec2(rlPxR), rlR * 0.001) - p0;
+        float rlZR = rlR * 0.001;
+        vec3 rlPR = vec3(-(float(rlPxR.x) + 0.5 - center.x) / focal.x * rlZR, -(float(rlPxR.y) + 0.5 - center.y) / focal.y * rlZR, -rlZR);
+        rlTx = rlPR - p0;
         rlHasX = true;
       } else if (rlOkL) {
-        rlTx = p0 - unproject(vec2(rlPxL), rlL * 0.001);
+        float rlZL = rlL * 0.001;
+        vec3 rlPL = vec3(-(float(rlPxL.x) + 0.5 - center.x) / focal.x * rlZL, -(float(rlPxL.y) + 0.5 - center.y) / focal.y * rlZL, -rlZL);
+        rlTx = p0 - rlPL;
         rlHasX = true;
       }
 
       vec3 rlTy = vec3(0.0);
       bool rlHasY = false;
       if (rlOkU && rlOkD) {
-        rlTy = unproject(vec2(rlPxD), rlD * 0.001) - unproject(vec2(rlPxU), rlU * 0.001);
+        float rlZD = rlD * 0.001;
+        float rlZU = rlU * 0.001;
+        vec3 rlPD = vec3(-(float(rlPxD.x) + 0.5 - center.x) / focal.x * rlZD, -(float(rlPxD.y) + 0.5 - center.y) / focal.y * rlZD, -rlZD);
+        vec3 rlPU = vec3(-(float(rlPxU.x) + 0.5 - center.x) / focal.x * rlZU, -(float(rlPxU.y) + 0.5 - center.y) / focal.y * rlZU, -rlZU);
+        rlTy = rlPD - rlPU;
         rlHasY = true;
       } else if (rlOkD) {
-        rlTy = unproject(vec2(rlPxD), rlD * 0.001) - p0;
+        float rlZD = rlD * 0.001;
+        vec3 rlPD = vec3(-(float(rlPxD.x) + 0.5 - center.x) / focal.x * rlZD, -(float(rlPxD.y) + 0.5 - center.y) / focal.y * rlZD, -rlZD);
+        rlTy = rlPD - p0;
         rlHasY = true;
       } else if (rlOkU) {
-        rlTy = p0 - unproject(vec2(rlPxU), rlU * 0.001);
+        float rlZU = rlU * 0.001;
+        vec3 rlPU = vec3(-(float(rlPxU.x) + 0.5 - center.x) / focal.x * rlZU, -(float(rlPxU.y) + 0.5 - center.y) / focal.y * rlZU, -rlZU);
+        rlTy = p0 - rlPU;
         rlHasY = true;
       }
 
@@ -57,6 +73,21 @@
     }
     vec3 rlViewN = mat3(modelViewMatrix) * rlSensorN;
     float rlViewLen = length(rlViewN);
-    vRelightNormal = rlViewLen > 1e-6 ? rlViewN / rlViewLen : vec3(0.0, 0.0, 1.0);
-    vRelightPos = (modelViewMatrix * vec4(pos, 1.0)).xyz;
+    vec3 rlN = rlViewLen > 1e-6 ? rlViewN / rlViewLen : vec3(0.0, 0.0, 1.0);
+    vec3 rlPos = mat3(modelViewMatrix) * p0 + modelViewMatrix[3].xyz;
+    vec3 rlV = normalize(-rlPos);
+    float rlCosEl = cos(relightElevation);
+    vec3 rlDirL = normalize(vec3(
+      rlCosEl * sin(relightAzimuth),
+      sin(relightElevation),
+      rlCosEl * cos(relightAzimuth)
+    ));
+    vec3 rlL = normalize(mix(rlDirL, rlV, relightFlashlight));
+    float rlDist = max(0.25, length(rlPos));
+    float rlCone = smoothstep(0.55, 0.96, max(0.0, rlV.z));
+    float rlAtten = mix(1.0, rlCone * clamp(4.5 / (rlDist * rlDist), 0.15, 2.2), relightFlashlight);
+    float rlDiff = max(dot(rlN, rlL), 0.0) * rlAtten;
+    vec3 rlH = normalize(rlL + rlV);
+    float rlSpec = pow(max(dot(rlN, rlH), 0.0), 32.0) * relightSpecular * 0.45 * rlAtten;
+    vRelight = vec2(rlDiff, rlSpec);
   }

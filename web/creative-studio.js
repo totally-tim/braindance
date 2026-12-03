@@ -1014,6 +1014,7 @@ export function createCreativeStudio(ctx = {}) {
     const stIpdLbl = doc.createElement('span');
     stIpdLbl.textContent = 'IPD (mm)';
     const stIpd = doc.createElement('input');
+    stIpd.id = 'playStereoIpd';
     stIpd.type = 'range';
     stIpd.min = '0';
     stIpd.max = '120';
@@ -1028,6 +1029,7 @@ export function createCreativeStudio(ctx = {}) {
     const stConvLbl = doc.createElement('span');
     stConvLbl.textContent = 'focus (m)';
     const stConv = doc.createElement('input');
+    stConv.id = 'playStereoFocus';
     stConv.type = 'range';
     stConv.min = '0.5';
     stConv.max = '6';
@@ -1297,7 +1299,7 @@ export function createCreativeStudio(ctx = {}) {
           ctx.setParam?.('regionSoft', res.params.regionSoft, { commit: false });
         }
         if (res.params.latticeCell !== undefined) {
-          ctx.setParam?.('latticeCell', res.params.latticeCell, { commit: false });
+          ctx.setParam?.('cell', res.params.latticeCell, { commit: false });
         }
       }
     }

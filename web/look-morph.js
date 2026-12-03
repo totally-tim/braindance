@@ -410,7 +410,7 @@ function ensureMorphStyles() {
       font: inherit; font-size: 11px; color-scheme: dark;
     }
     .morph-canvas {
-      width: 100%; height: 168px; display: block; cursor: crosshair; touch-action: none;
+      width: 100%; height: 124px; display: block; cursor: crosshair; touch-action: none;
       border: 1px solid var(--line-2, rgba(255,255,255,0.2));
       background: var(--paper-1, #0d1014);
     }

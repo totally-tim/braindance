@@ -133,16 +133,10 @@
   ],
   "varyings": [
     {
-      "name": "vRelightNormal",
-      "type": "vec3",
-      "init": "vec3(0.0, 0.0, 1.0)",
+      "name": "vRelight",
+      "type": "vec2",
+      "init": "vec2(0.0)",
       "order": 300
-    },
-    {
-      "name": "vRelightPos",
-      "type": "vec3",
-      "init": "vec3(0.0, 0.0, -2.0)",
-      "order": 301
     }
   ],
   "chunks": [

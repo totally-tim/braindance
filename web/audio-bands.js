@@ -8,7 +8,7 @@ const PARAM_RE = /^[a-z][a-z0-9]*\.[A-Za-z][A-Za-z0-9]*$/;
 export const AUDIO_BAND_NAMES = Object.freeze(['sub', 'low', 'mid', 'high', 'onset']);
 export const MAPPING_CURVES = Object.freeze(['linear', 'exp', 'log', 'step']);
 
-const ONSET_N = 512;
+const ONSET_N = 1 << 9;
 const ONSET_HALF = ONSET_N >> 1;
 const ONSET_WINDOW = Float64Array.from(
   { length: ONSET_N },
